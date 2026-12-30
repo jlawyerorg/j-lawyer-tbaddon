@@ -152,26 +152,63 @@ test("inbox skips filtered attachments and explains the exclusion", async (t) =>
   assert.deepEqual(sent, []);
 });
 
-test("manual refresh populates calendar groups, users, sorted templates and tags", async (t) => {
-  const { $, browser, msg, calls } = await page(t, "popup.html", { routes: {
+function refreshRoutes() {
+  return {
     "GET /v7/configuration/optiongroups/document.tags": [{ value: "Post" }],
     "GET /v4/calendars/list/test": ["EVENT", "RESPITE", "FOLLOWUP"].map((eventType) => ({
       id: eventType, displayName: "Test", eventType,
     })),
     "GET /v6/security/users": [{ displayName: "Alex", userName: "alex" }],
     "GET /v6/templates/email": [{ name: "Z" }, { name: "A" }],
-  } });
-  assert.equal(calls.length, 0);
-  $("#updateDataButton").click();
-  await flush();
-  const values = await browser.storage.local.get();
-  assert.deepEqual(values.users, [{ displayName: "Alex", principalId: "alex" }]);
-  assert.deepEqual(values.emailTemplates.map((entry) => entry.name), ["A", "Z"]);
-  assert.deepEqual(values.documentTags, ["Post"]);
-  assert.deepEqual([values.eventCalendars, values.respiteCalendars, values.followUpCalendars]
-    .map((group) => group[0].id), ["EVENT", "RESPITE", "FOLLOWUP"]);
-  assert.equal($("#feedback").textContent, msg("dataUpdatedFeedback"));
-});
+  };
+}
+
+for (const file of ["popup.html", "popup_compose.html", "popup_menu_bundle_save.html"]) {
+  test(`${file}: manual refresh populates calendar groups, users, sorted templates and tags`, async (t) => {
+    const { $, browser, msg, calls } = await page(t, file, { routes: refreshRoutes() });
+    assert.equal(calls.length, 0);
+    $("#updateDataButton").click();
+    await flush();
+    const values = await browser.storage.local.get();
+    assert.deepEqual(values.users, [{ displayName: "Alex", principalId: "alex" }]);
+    assert.deepEqual(values.emailTemplates.map((entry) => entry.name), ["A", "Z"]);
+    assert.deepEqual(values.documentTags, ["Post"]);
+    assert.deepEqual([values.eventCalendars, values.respiteCalendars, values.followUpCalendars]
+      .map((group) => group[0].id), ["EVENT", "RESPITE", "FOLLOWUP"]);
+    assert.equal($("#feedback").textContent, msg("dataUpdatedFeedback"));
+  });
+
+  test(`${file}: failed daily sync keeps the old tag list and retries on refresh`, async (t) => {
+    const routes = refreshRoutes();
+    const key = "GET /v7/configuration/optiongroups/document.tags";
+    routes[key] = () => new Response(null, { status: 503 });
+    const { $, browser, calls, msg } = await page(t, file, {
+      local: { lastUpdate: "2020-01-01", documentTags: ["Cached"] }, routes,
+    });
+    const cache = () => browser.storage.local.get(["lastUpdate", "documentTags"]);
+    assert.deepEqual(await cache(), { lastUpdate: "2020-01-01", documentTags: ["Cached"] });
+    assert.equal($("#feedback").style.color, "red");
+    assert.equal(calls.length, 4);
+    routes[key] = [{ value: "Post" }];
+    $("#updateDataButton").click();
+    await flush();
+    assert.equal(calls.length, 8);
+    assert.deepEqual(await cache(), {
+      lastUpdate: new Date().toISOString().slice(0, 10), documentTags: ["Post"],
+    });
+    assert.equal($("#feedback").textContent, msg("dataUpdatedFeedback"));
+  });
+
+  test(`${file}: missing permission blocks refresh and removes the progress bar`, async (t) => {
+    const { $, calls, msg } = await page(t, file, {
+      local: { lastUpdate: null },
+      setup: ({ browser }) => { browser.permissions.contains = async () => false; },
+    });
+    assert.equal($("#progressBar").style.display, "none");
+    assert.equal($("#feedback").textContent, msg("serverPermissionMissingFeedback"));
+    assert.deepEqual(calls, []);
+  });
+}
 
 test("bundle dialog maps all four buttons to their respective modes and resets stale folders", async (t) => {
   const { window, $, sent, change, msg } = await page(t, "popup_menu_bundle_save.html", {

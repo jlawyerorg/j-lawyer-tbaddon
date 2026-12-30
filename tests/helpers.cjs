@@ -116,7 +116,7 @@ function environment(t, {
     composeAction: { onClicked: event() },
     windows: { onRemoved: event(), create: async (w) => ({ id: windows.push(w) }) },
     tabs: { onRemoved: event(), query: async () => [{ id: 1 }] },
-    mailTabs: { query: async () => [{ id: 1 }] },
+    mailTabs: { query: async () => [{ id: 1 }], onSelectedMessagesChanged: event() },
     compose: {
       onBeforeSend: event(), onAfterSend: event(),
       getComposeDetails: async () => structuredClone(draft),

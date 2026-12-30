@@ -1046,21 +1046,27 @@ function parseEmailStructure(rawMessage) {
   };
 
   try {
-    // Performance: Begrenze auf erste 10000 Zeichen (schließt Anhänge aus)
-    // Aktenzeichen stehen praktisch immer im Header oder Body-Anfang
-    const searchableContent = rawMessage.substring(0, 10000);
+    // Für die Aktensuche genügen Kopfzeilen und Textanfang.
+    const searchableContent = rawMessage.substring(0, 10000).replace(/\r\n/g, "\n");
+    const headerEndIndex = searchableContent.indexOf("\n\n");
+    const headerText = headerEndIndex < 0
+      ? searchableContent
+      : searchableContent.substring(0, headerEndIndex);
+    const unfoldedHeaders = headerText.replace(/\n[ \t]+/g, " ");
 
-    // Suche nach Betreff-Header
-    const subjectMatch = searchableContent.match(/^Subject:\s*(.*)$/im);
+    // Ein zitierter Betreff im Nachrichtentext hat keine Betreff-Priorität.
+    const subjectMatch = unfoldedHeaders.match(/^Subject:[ \t]*(.*)$/im);
     if (subjectMatch) {
       structure.subject = decodeMimeEncodedWords(subjectMatch[1]);
       structure.subjectLower = structure.subject.toLowerCase();
     }
 
-    // Extrahiere Header-Bereich (bis zur ersten Leerzeile)
-    const headerEndIndex = searchableContent.indexOf("\n\n");
     if (headerEndIndex > -1) {
-      structure.headers = searchableContent.substring(0, headerEndIndex);
+      // Zeichensatzangaben wie ISO-8859-1 sehen wie Aktenzeichen aus.
+      structure.headers = unfoldedHeaders.split("\n")
+        .filter((line) => !/^Content-Type:/i.test(line))
+        .map(decodeMimeEncodedWords)
+        .join("\n");
       structure.headersLower = structure.headers.toLowerCase();
 
       // Body nach den Headers (aus searchableContent)
@@ -1068,6 +1074,10 @@ function parseEmailStructure(rawMessage) {
 
       // Erste 500 Zeichen des Body (höhere Priorität)
       structure.bodyStart = bodyText.substring(0, 500);
+      if (/^Content-Type:[ \t]*multipart\//im.test(unfoldedHeaders)) {
+        // Auch die einzelnen MIME-Teile haben eigene Content-Type-Zeilen.
+        structure.bodyStart = structure.bodyStart.replace(/^Content-Type:.*(?:\n[ \t].*)*/gim, "");
+      }
       structure.bodyStartLower = structure.bodyStart.toLowerCase();
 
       // Rest des Body (aus searchableContent, nicht kompletter rawMessage!)

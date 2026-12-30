@@ -164,6 +164,34 @@ test("a missing file list blocks uploads to avoid collisions", async (t) => {
   assert.deepEqual(uploads(), []);
 });
 
+test("optional server OCR runs only on eligible uploads and continues after one failure", async (t) => {
+  const { files, calls, warnings } = filing(t, {
+    attachments: [pdf, { ...pdf, name: "data.txt", partName: "1.3" },
+      { ...pdf, name: "SCAN.PDF", partName: "1.4" }],
+    local: { performOcr: true }, routes: {
+      "PUT /v6/cases/document/doc-1/perform-ocr": () => new Response("busy", { status: 503 }),
+      "PUT /v6/cases/document/doc-3/perform-ocr": () => new Response(null, { status: 204 }),
+    },
+  });
+  const result = await files();
+  assert.equal(result.uploaded, 3);
+  assert.equal(result.failed.length, 0);
+  assert.deepEqual(calls.filter((c) => c.endpoint.endsWith("/perform-ocr")).map((c) => c.endpoint), [
+    "/v6/cases/document/doc-1/perform-ocr", "/v6/cases/document/doc-3/perform-ocr",
+  ]);
+  assert.ok(warnings.some(([message]) => /doc-1.*503/.test(message)));
+});
+
+test("offline OCR service cannot cause a second upload of an already saved PDF", async (t) => {
+  const { files, uploads, warnings } = filing(t, {
+    local: { performOcr: true },
+    routes: { "PUT /v6/cases/document/doc-1/perform-ocr": () => { throw new Error("offline"); } },
+  });
+  assert.equal((await files()).uploaded, 1);
+  assert.equal(uploads().length, 1);
+  assert.ok(warnings.flat().includes("offline"));
+});
+
 test("one failed regular attachment is reported by name while later files upload", async (t) => {
   const { files } = filing(t, {
     attachments: [pdf, image],

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { flush } = require("./helpers.cjs");
+const { background, flush } = require("./helpers.cjs");
 const { page, search, item } = require("./ui.cjs");
 
 // node --test isolates test files in separate processes.
@@ -13,6 +13,16 @@ const local = {
   followUpCalendars: [{ id: "f", displayName: "Wiedervorlagen" }],
 };
 const calendar = (t, options) => page(t, "cal.html", { local, ...options });
+
+test("toolbar action opens the calendar form in its own panel", async (t) => {
+  const { browser, windows } = background(t);
+  await browser.browserAction.onClicked.fire();
+  assert.equal(windows.length, 1);
+  assert.equal(windows[0].type, "detached_panel");
+  assert.equal(windows[0].url, "cal.html");
+  const { $ } = await page(t, windows[0].url, { local });
+  assert.equal($("#calendarSelect").value, "e");
+});
 
 test("Berlin times convert to UTC across both DST transitions and midnight", async (t) => {
   const { window } = await calendar(t);

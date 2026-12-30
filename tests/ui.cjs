@@ -25,9 +25,30 @@ function caseRoutes(query = "Muster") {
   };
 }
 
+// Keep page and background listeners separate. Each side can send messages to
+// the other, while both contexts see the same storage and mailbox.
+function connect(env, background, url) {
+  const { browser } = env;
+  const runtime = browser.runtime;
+  const back = background.browser;
+  Object.assign(browser, back, { runtime });
+  const send = runtime.sendMessage;
+  runtime.sendMessage = async (message) => {
+    await send(message);
+    const responses = await back.runtime.onMessage.fire(structuredClone(message), { url });
+    return structuredClone(responses.find((reply) => reply !== undefined));
+  };
+  const notify = back.runtime.sendMessage;
+  back.runtime.sendMessage = async (message) => {
+    await notify(message);
+    await runtime.onMessage.fire(structuredClone(message));
+  };
+  return () => { back.runtime.sendMessage = notify; };
+}
+
 // Evaluate the actual script tags in order, without loading external resources.
 // The extension's HTML and DOM events are real; Thunderbird and HTTP are local doubles.
-async function page(t, file, { query = "", setup, ...options } = {}) {
+async function page(t, file, { query = "", setup, background, ...options } = {}) {
   const env = environment(t, { draft: {}, ...options });
   const { browser, globals } = env;
   const alerts = [], domErrors = [];
@@ -37,10 +58,15 @@ async function page(t, file, { query = "", setup, ...options } = {}) {
     url: browser.runtime.getURL(file + query), runScripts: "outside-only", virtualConsole,
   });
   const { window } = dom;
-  t.after(() => {
-    window.close();
-    assert.deepEqual(domErrors, []);
-  });
+  const disconnect = background && connect(env, background, window.location.href);
+  // An earlier failing after-hook (e.g. unexpected HTTP) skips later hooks.
+  // Always release jsdom's interval timers, even when the test mocks close().
+  const close = window.close.bind(window);
+  t.signal.addEventListener("abort", () => {
+    disconnect?.();
+    close();
+  }, { once: true });
+  t.after(() => assert.deepEqual(domErrors, []));
   const { document } = window;
   const $ = (selector) => document.querySelector(selector);
   const change = (selector, value, type = "change") => {

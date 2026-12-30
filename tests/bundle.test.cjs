@@ -76,3 +76,43 @@ test("bulk filing continues after a failure and identifies the failed message in
   assert.match(sent[0].content, /1 von 12.*Brief 3.*409/);
   assert.doesNotMatch(sent[0].content, /Brief 12/);
 });
+
+test("bulk combined filing reports a rejected message even when its attachments succeed", async (t) => {
+  const { sent, uploads, updates } = await bundle(t, "both", {
+    routes: { [`PUT ${create}`]: ({ body }) => body.fileName.endsWith(".eml")
+      ? new Response("denied", { status: 403 }) : { id: "pdf" } },
+  });
+  assert.deepEqual(uploads().map((u) => u.fileName.split(".").pop()), ["eml", "pdf"]);
+  assert.equal(sent[0].type, "error");
+  assert.match(sent[0].content, /Brief 1.*403/);
+  assert.deepEqual(updates, []);
+});
+
+test("bulk save without a case fails before reading or uploading messages", async (t) => {
+  const { ctx, calls, sent } = filing(t);
+  await ctx.saveSelectedMessagesToCase({ caseId: "" });
+  assert.equal(sent[0].type, "error");
+  assert.deepEqual(calls, []);
+});
+
+test("bundle selection falls back to the active mail tab and shares only fields needed for suggestions", async (t) => {
+  const { browser, messages, windows } = filing(t, { count: 2 });
+  const click = () => browser.menus.onClicked.fire({ menuItemId: "mehrere_messages_zuordnen" });
+  let selected = [];
+  browser.mailTabs.getSelectedMessages = async () => ({ messages: selected });
+  await click();
+  assert.deepEqual(windows, []);
+  selected = messages;
+  await click();
+  const replies = await browser.runtime.onMessage.fire({
+    source: "popup_menu_bundle_save", type: "getBundleSaveMessages",
+  });
+  const response = replies.find(Boolean);
+  assert.deepEqual(structuredClone(response.messages), messages.map(({ id, author, subject }) => ({ id, author, subject })));
+  browser.windows.update = async () => {};
+  await click();
+  assert.equal(windows.length, 1);
+  await browser.windows.onRemoved.fire(1);
+  await click();
+  assert.equal(windows.length, 2);
+});
