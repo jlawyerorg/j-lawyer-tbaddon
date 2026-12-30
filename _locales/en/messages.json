@@ -1,4 +1,9 @@
 {
+  "dismissReview": { "message": "Close" },
+  "applyTemplate": { "message": "Insert template with these recipients" },
+  "checkTemplateRecipients": { "message": "Please review all recipients of this message." },
+  "reviewFailed": { "message": "The template could not be applied. Please check the case and reopen the template." },
+  "checkCaseBeforeSend": { "message": "The case assignment could not be verified. Your message was not sent. Open j-lawyer in the compose window, review the case and send again." },
   "extensionName": {
     "message": "j-lawyer.org for Thunderbird"
   },
@@ -35,7 +40,13 @@
     }
   },
   "popupTitle": {
-    "message": "Input"
+    "message": "j-lawyer – Inbox"
+  },
+  "composePopupTitle": {
+    "message": "j-lawyer – Compose"
+  },
+  "composeNoSubject": {
+    "message": "(no subject)"
   },
   "bundlePopupTitle": {
     "message": "Message assignment - multiple messages"
@@ -76,8 +87,72 @@
   "availablePlaceholders": {
     "message": "Available placeholders:"
   },
+  "closeComposePopupAfterSaveClickLabel": {
+    "message": "Close the compose window of the add-on after clicking \"Save after sending\""
+  },
   "performOcrLabel": {
     "message": "Run OCR for new documents, images and PDFs"
+  },
+  "excludeSmallImagesLabel": {
+    "message": "Skip small images when saving attachments separately (e.g. signature logos)"
+  },
+  "excludeSmallImagesMaxKbLabel": {
+    "message": "Size limit for small images in KB:"
+  },
+  "excludedExtensionsLabel": {
+    "message": "Never save these file extensions separately (comma-separated):"
+  },
+  "attachmentExclusionHint": {
+    "message": "Only applies when saving attachments separately, the saved email always stays complete."
+  },
+  "allAttachmentsExcludedFeedback": {
+    "message": "All attachments are excluded from saving by your settings."
+  },
+  "allAttachmentsExcludedMessageSavedFeedback": {
+    "message": "The message was saved, all attachments are excluded by your settings."
+  },
+  "archivedCaseWarning": {
+    "message": "This case is archived."
+  },
+  "reactivateCaseButton": {
+    "message": "Reactivate case"
+  },
+  "caseReactivatedFeedback": {
+    "message": "Case has been reactivated."
+  },
+  "archivedCaseBadge": {
+    "message": "(archived)"
+  },
+  "recipientField_to": {
+    "message": "To"
+  },
+  "recipientField_cc": {
+    "message": "CC"
+  },
+  "recipientField_bcc": {
+    "message": "BCC"
+  },
+  "resetRecipientsButton": {
+    "message": "Reset recipients"
+  },
+  "recipientAddedFeedback": {
+    "message": "Added: $ITEM$",
+    "placeholders": {
+      "item": {
+        "content": "$1"
+      }
+    }
+  },
+  "recipientRemovedFeedback": {
+    "message": "Removed: $ITEM$",
+    "placeholders": {
+      "item": {
+        "content": "$1"
+      }
+    }
+  },
+  "recipientsResetFeedback": {
+    "message": "All recipients have been removed."
   },
   "subjectTemplateLabel": {
     "message": "Subject template for new emails, empty means default:"
@@ -309,6 +384,39 @@
   "searchError": {
     "message": "Search failed"
   },
+  "bundleSaveIncompleteFeedback": {
+    "message": "$FAILED$ of $TOTAL$ messages were not saved completely: $DETAILS$",
+    "placeholders": {
+      "failed": {
+        "content": "$1"
+      },
+      "total": {
+        "content": "$2"
+      },
+      "details": {
+        "content": "$3"
+      }
+    }
+  },
+  "bundleSaveMessageFailed": {
+    "message": "Message: $ERROR$",
+    "placeholders": {
+      "error": {
+        "content": "$1"
+      }
+    }
+  },
+  "bundleSaveAttachmentsFailed": {
+    "message": "Attachments: $ERROR$",
+    "placeholders": {
+      "error": {
+        "content": "$1"
+      }
+    }
+  },
+  "unknownError": {
+    "message": "Unknown error"
+  },
   "noAttachmentsFeedback": {
     "message": "No attachment available, the message does not contain attachments."
   },
@@ -338,6 +446,25 @@
   },
   "selectCaseFirstFeedback": {
     "message": "Please select a case first!"
+  },
+  "autoCaseSelectionClearedFeedback": {
+    "message": "No unique match anymore: the automatic case assignment was removed, the email will not be saved."
+  },
+  "templateRecipientsUnresolvedFeedback": {
+    "message": "Not added as recipient (no address or no party): $ITEMS$",
+    "placeholders": {
+      "items": {
+        "content": "$1"
+      }
+    }
+  },
+  "templateRecipientsErrorFeedback": {
+    "message": "Recipients of the template could not be determined: $ERROR$",
+    "placeholders": {
+      "error": {
+        "content": "$1"
+      }
+    }
   },
   "saveAfterSendFeedback": {
     "message": "Email will be saved to the case after sending"

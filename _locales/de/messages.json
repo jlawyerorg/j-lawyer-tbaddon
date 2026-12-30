@@ -1,4 +1,9 @@
 {
+  "dismissReview": { "message": "Schließen" },
+  "applyTemplate": { "message": "Vorlage mit diesen Empfängern einfügen" },
+  "checkTemplateRecipients": { "message": "Bitte prüfen Sie alle Empfänger der Nachricht." },
+  "reviewFailed": { "message": "Die Vorlage konnte nicht übernommen werden. Bitte prüfen Sie die Akte und öffnen Sie die Vorlage erneut." },
+  "checkCaseBeforeSend": { "message": "Die Aktenzuordnung konnte nicht bestätigt werden. Die Nachricht wurde nicht gesendet. Bitte öffnen Sie j-lawyer im Verfassen-Fenster, prüfen Sie die Zuordnung und senden Sie erneut." },
   "extensionName": {
     "message": "j-lawyer.org for Thunderbird"
   },
@@ -35,7 +40,13 @@
     }
   },
   "popupTitle": {
-    "message": "Eingabe"
+    "message": "j-lawyer – Posteingang"
+  },
+  "composePopupTitle": {
+    "message": "j-lawyer – Verfassen"
+  },
+  "composeNoSubject": {
+    "message": "(kein Betreff)"
   },
   "bundlePopupTitle": {
     "message": "Nachrichten Zuordnung - mehrere Nachrichten"
@@ -76,8 +87,72 @@
   "availablePlaceholders": {
     "message": "Verfügbare Platzhalter:"
   },
+  "closeComposePopupAfterSaveClickLabel": {
+    "message": "Fenster beim Verfassen nach Klick auf „Nach Senden speichern“ schließen"
+  },
   "performOcrLabel": {
     "message": "OCR für neue Dokumente anstoßen, Bilder und PDFs"
+  },
+  "excludeSmallImagesLabel": {
+    "message": "Kleine Bilder beim separaten Speichern von Anhängen überspringen (z. B. Signatur-Logos)"
+  },
+  "excludeSmallImagesMaxKbLabel": {
+    "message": "Grenze für kleine Bilder in KB:"
+  },
+  "excludedExtensionsLabel": {
+    "message": "Diese Dateiendungen nie separat speichern (kommagetrennt):"
+  },
+  "attachmentExclusionHint": {
+    "message": "Gilt nur für das separate Speichern von Anhängen, die gespeicherte E-Mail bleibt immer vollständig."
+  },
+  "allAttachmentsExcludedFeedback": {
+    "message": "Alle Anhänge sind laut Einstellungen vom Speichern ausgeschlossen."
+  },
+  "allAttachmentsExcludedMessageSavedFeedback": {
+    "message": "Die Nachricht wurde gespeichert, alle Anhänge sind laut Einstellungen ausgeschlossen."
+  },
+  "archivedCaseWarning": {
+    "message": "Diese Akte ist archiviert."
+  },
+  "reactivateCaseButton": {
+    "message": "Akte reaktivieren"
+  },
+  "caseReactivatedFeedback": {
+    "message": "Akte wurde reaktiviert."
+  },
+  "archivedCaseBadge": {
+    "message": "(archiviert)"
+  },
+  "recipientField_to": {
+    "message": "An"
+  },
+  "recipientField_cc": {
+    "message": "CC"
+  },
+  "recipientField_bcc": {
+    "message": "BCC"
+  },
+  "resetRecipientsButton": {
+    "message": "Empfänger zurücksetzen"
+  },
+  "recipientAddedFeedback": {
+    "message": "Hinzugefügt: $ITEM$",
+    "placeholders": {
+      "item": {
+        "content": "$1"
+      }
+    }
+  },
+  "recipientRemovedFeedback": {
+    "message": "Entfernt: $ITEM$",
+    "placeholders": {
+      "item": {
+        "content": "$1"
+      }
+    }
+  },
+  "recipientsResetFeedback": {
+    "message": "Alle Empfänger wurden entfernt."
   },
   "subjectTemplateLabel": {
     "message": "Betreff-Vorlage für neue E-Mails, leer bedeutet Standard:"
@@ -309,6 +384,39 @@
   "searchError": {
     "message": "Fehler bei der Suche"
   },
+  "bundleSaveIncompleteFeedback": {
+    "message": "$FAILED$ von $TOTAL$ Nachrichten nicht vollständig gespeichert: $DETAILS$",
+    "placeholders": {
+      "failed": {
+        "content": "$1"
+      },
+      "total": {
+        "content": "$2"
+      },
+      "details": {
+        "content": "$3"
+      }
+    }
+  },
+  "bundleSaveMessageFailed": {
+    "message": "Nachricht: $ERROR$",
+    "placeholders": {
+      "error": {
+        "content": "$1"
+      }
+    }
+  },
+  "bundleSaveAttachmentsFailed": {
+    "message": "Anhänge: $ERROR$",
+    "placeholders": {
+      "error": {
+        "content": "$1"
+      }
+    }
+  },
+  "unknownError": {
+    "message": "Unbekannter Fehler"
+  },
   "noAttachmentsFeedback": {
     "message": "Kein Anhang verfügbar, die Nachricht enthält keine Anhänge."
   },
@@ -338,6 +446,25 @@
   },
   "selectCaseFirstFeedback": {
     "message": "Bitte zuerst eine Akte auswählen!"
+  },
+  "autoCaseSelectionClearedFeedback": {
+    "message": "Kein eindeutiger Treffer mehr: Die automatische Aktenzuordnung wurde aufgehoben, die E-Mail wird nicht gespeichert."
+  },
+  "templateRecipientsUnresolvedFeedback": {
+    "message": "Nicht als Empfänger eingetragen (keine Adresse oder kein Beteiligter): $ITEMS$",
+    "placeholders": {
+      "items": {
+        "content": "$1"
+      }
+    }
+  },
+  "templateRecipientsErrorFeedback": {
+    "message": "Empfänger der Vorlage konnten nicht ermittelt werden: $ERROR$",
+    "placeholders": {
+      "error": {
+        "content": "$1"
+      }
+    }
   },
   "saveAfterSendFeedback": {
     "message": "E-Mail wird nach dem Senden in der Akte gespeichert"

@@ -67,6 +67,10 @@ document.addEventListener("DOMContentLoaded", async function () {
   await browser.storage.local.remove("selectedTags");
   await fillTagsList();
 
+  // Akte wie im Posteingang vorschlagen (Aktenzeichen im Betreff, Absender als Beteiligter);
+  // läuft nebenher, damit die Suche sofort benutzbar ist (Fehler fängt die Funktion selbst ab)
+  suggestCaseForSelectedMessages();
+
   // Setzt den Fokus auf das Suchfeld
   document.getElementById("searchInput").focus();
 
@@ -78,11 +82,12 @@ document.addEventListener("DOMContentLoaded", async function () {
     logActivity("sendEmailToServer", "Daten aktualisiert");
   }
 
-  // Code für den recommendCaseButton
+  // Speicher-Buttons: der Modus kommt aus data-save-mode (full, messageOnly, attachmentsOnly, both)
+  const saveButtons = document.querySelectorAll(".button-row button[data-save-mode]");
   if (recommendCaseButton && customizableLabel) {
-    recommendCaseButton.addEventListener("click", function () {
+    saveButtons.forEach((saveButton) => saveButton.addEventListener("click", function () {
       if (!currentSelectedCase) {
-        feedback.textContent = i18nMessage("noMatchingFileNumberFeedback");
+        feedback.textContent = i18nMessage("selectCaseFirstFeedback");
         feedback.style.color = "red";
         return;
       }
@@ -97,6 +102,7 @@ document.addEventListener("DOMContentLoaded", async function () {
             content: currentSelectedCase.fileNumber,
             selectedCaseFolderID: selectedCaseFolderID,
             selectedTags: getSelectedTagsForBundleSave(),
+            saveMode: saveButton.dataset.saveMode,
             username: result.username,
             password: result.password,
             serverAddress: result.serverAddress,
@@ -108,7 +114,7 @@ document.addEventListener("DOMContentLoaded", async function () {
         });
       feedback.textContent = i18nMessage("sentToRecommendedCaseFeedback");
       feedback.style.color = "green";
-    });
+    }));
   }
 
   // Keep the tag selection local to this bundle save request.
@@ -291,38 +297,23 @@ async function searchCases(query) {
       }
       resultsListElement.appendChild(div);
     });
+    // Abgelegte Akten nachträglich markieren, die Treffer sind schon sichtbar
+    markArchivedSearchResults(results, resultsListElement, loginData);
 
     // Event Handler für Suchergebnisse
     document.querySelectorAll(".resultItem").forEach((item) => {
       item.addEventListener("click", async function () {
-        currentSelectedCase = {
-          id: this.getAttribute("data-id"),
-          name: this.getAttribute("data-name"),
-          fileNumber: this.getAttribute("data-file-number"),
-          reason: this.getAttribute("data-reason"),
-        };
-
-        const caseMetaData = await getCaseMetaData(
-          currentSelectedCase.id,
-          loginData.username,
-          loginData.password,
-          loginData.serverAddress,
-        );
-
-        caseFolders = await getCaseFolders(
-          currentSelectedCase.id,
-          loginData.username,
-          loginData.password,
-          loginData.serverAddress,
-        );
-        console.log("caseFolders:", caseFolders);
-        displayTreeStructure(caseFolders);
-
+        caseChosenManually = true;
         document.getElementById("resultsList").style.display = "none";
-
-        // Label aktualisieren
-        const customizableLabel = document.getElementById("customizableLabel");
-        customizableLabel.textContent = `${currentSelectedCase.fileNumber}: ${currentSelectedCase.name} (${caseMetaData.reason} - ${caseMetaData.lawyer})`;
+        await selectBundleCase(
+          {
+            id: this.getAttribute("data-id"),
+            name: this.getAttribute("data-name"),
+            fileNumber: this.getAttribute("data-file-number"),
+            reason: this.getAttribute("data-reason"),
+          },
+          loginData,
+        );
       });
     });
   } catch (error) {
@@ -330,6 +321,112 @@ async function searchCases(query) {
     resultsListElement.replaceChildren(
       createResultMessage(i18nMessage("searchError"), "red"),
     );
+  }
+}
+
+// Eine von Hand gewählte Akte wird von einem später eintreffenden Vorschlag nicht überschrieben
+let caseChosenManually = false;
+let bundleCaseSelectionSeq = 0;
+
+// Übernimmt eine Akte (Suche oder Vorschlag): Ordnerbaum, Label, Archivhinweis
+async function selectBundleCase(caseData, loginData) {
+  const selectionId = ++bundleCaseSelectionSeq;
+  const feedback = document.getElementById("feedback");
+  try {
+    const [caseMetaData, folders] = await Promise.all([
+      getCaseMetaData(
+        caseData.id,
+        loginData.username,
+        loginData.password,
+        loginData.serverAddress,
+      ),
+      getCaseFolders(
+        caseData.id,
+        loginData.username,
+        loginData.password,
+        loginData.serverAddress,
+      ),
+    ]);
+    if (selectionId !== bundleCaseSelectionSeq) {
+      return;
+    }
+    currentSelectedCase = caseData;
+    // Ein Ordner der bisherigen Akte gilt nicht mehr
+    selectedCaseFolderID = null;
+    caseFolders = folders;
+    console.log("caseFolders:", caseFolders);
+    displayTreeStructure(caseFolders);
+
+    const customizableLabel = document.getElementById("customizableLabel");
+    customizableLabel.textContent = `${caseData.fileNumber}: ${caseData.name} (${caseMetaData.reason || "?"} - ${caseMetaData.lawyer || "?"})`;
+    updateArchivedCaseNotice(caseData.id, caseMetaData.archived, loginData);
+    feedback.textContent = "";
+  } catch (error) {
+    console.error("Fehler beim Laden der Akte:", error);
+    if (selectionId === bundleCaseSelectionSeq) {
+      feedback.textContent = i18nMessage("errorPrefix", [error.message]);
+      feedback.style.color = "red";
+    }
+  }
+}
+
+// Höchstens so viele Nachrichten werden für den Vorschlag untersucht (je Nachricht mehrere Anfragen)
+const BUNDLE_SUGGESTION_MAX_MESSAGES = 10;
+
+// Schlägt eine Akte vor, wenn alle markierten Nachrichten eindeutig auf dieselbe Akte zeigen
+// (je Nachricht genau ein Treffer ab 85 %, wie die automatische Auswahl im Verfassen-Fenster)
+async function suggestCaseForSelectedMessages() {
+  try {
+    const response = await browser.runtime.sendMessage({
+      type: "getBundleSaveMessages",
+      source: "popup_menu_bundle_save",
+    });
+    const messages = response?.messages || [];
+    if (
+      messages.length === 0 ||
+      messages.length > BUNDLE_SUGGESTION_MAX_MESSAGES
+    ) {
+      return;
+    }
+    const loginData = await browser.storage.local.get([
+      "username",
+      "password",
+      "serverAddress",
+    ]);
+    const matchesPerMessage = await Promise.all(
+      messages.map((message) =>
+        collectCaseSuggestions(
+          {
+            subject: message.subject || "",
+            contactEmails: [extractEmailAddress(message.author)],
+            contactLocation: "Absender",
+          },
+          loginData,
+        ),
+      ),
+    );
+    const uniqueMatches = matchesPerMessage.map(getUniqueAutoSelectMatch);
+    const caseIds = new Set(uniqueMatches.map((match) => match?.item.id));
+    if (uniqueMatches.includes(null) || caseIds.size !== 1) {
+      console.log("Kein gemeinsamer eindeutiger Aktenvorschlag für die Auswahl");
+      return;
+    }
+    if (caseChosenManually) {
+      return;
+    }
+    const item = uniqueMatches[0].item;
+    console.log("Akte für die markierten Nachrichten vorgeschlagen:", item);
+    await selectBundleCase(
+      {
+        id: item.id,
+        name: item.name,
+        fileNumber: item.fileNumber,
+        reason: item.reason,
+      },
+      loginData,
+    );
+  } catch (error) {
+    console.error("Fehler beim Aktenvorschlag:", error);
   }
 }
 
@@ -417,7 +514,7 @@ async function getCaseMetaData(caseId, username, password, serverAddress) {
       if ("lawyer" in data && data.lawyer !== null) {
         extractedData.lawyer = data.lawyer;
       }
-      extractedData;
+      extractedData.archived = isArchivedValue(data.archived);
 
       return extractedData;
     });
@@ -774,7 +871,7 @@ async function searchCasesApi(
   password,
   serverAddress,
   searchString,
-  includeArchived = false,
+  includeArchived = true,
 ) {
   // API erfordert mindestens 3 Zeichen
   if (!searchString || searchString.length < 3) {

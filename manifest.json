@@ -1,7 +1,7 @@
 {
   "manifest_version": 2,
   "name": "__MSG_extensionName__",
-  "version": "1.9.8",
+  "version": "1.10.1",
   "description": "__MSG_extensionDescription__",
   "default_locale": "en",
   "author": "Maximilian Steinert",
@@ -22,6 +22,10 @@
   "background": {
     "scripts": [
       "i18n.js",
+      "attachment-filter.js",
+      "compose-state.js",
+      "compose-storage.js",
+      "template-recipients.js",
       "background.js",
       "background_menu.js",
       "browser_action.js"
@@ -41,7 +45,6 @@
     "default_title": "__MSG_messageDisplayActionTitle__"
   },
   "compose_action": {
-    "default_popup": "popup_compose.html",
     "default_icon": {
       "16": "icons/icon-16.png",
       "24": "icons/icon-24.png",

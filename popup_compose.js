@@ -19,6 +19,39 @@ let caseFolders = {}; // Speichert die Ordner des aktuell ausgewählten Cases
 let selectedCaseFolderID = null; // Speichert den aktuell ausgewählten Ordner des aktuell ausgewählten Cases
 let emailTemplatesNames = {}; // Speichert die Email-Templates
 
+// Das Popup läuft als eigenes Fenster, der zugehörige Compose-Tab kommt per URL-Parameter
+const composeTabIdFromUrl =
+  Number(new URLSearchParams(window.location.search).get("composeTabId")) ||
+  null;
+
+async function queryComposeTabs() {
+  if (composeTabIdFromUrl !== null) {
+    return [{ id: composeTabIdFromUrl }];
+  }
+  return browser.tabs.query({ active: true, currentWindow: true });
+}
+
+// Fenstergröße speichern bei Änderung
+function saveWindowSize() {
+  const width = window.outerWidth;
+  const height = window.outerHeight;
+  if (width > 0 && height > 0) {
+    browser.storage.local.set({
+      composePopupWindowSize: { width, height },
+    });
+  }
+}
+
+// Debounced resize handler
+let resizeTimeout;
+window.addEventListener("resize", function () {
+  clearTimeout(resizeTimeout);
+  resizeTimeout = setTimeout(saveWindowSize, 500);
+});
+
+// Speichere auch beim Schließen
+window.addEventListener("beforeunload", saveWindowSize);
+
 // Standard-Betreff-Template
 const DEFAULT_SUBJECT_TEMPLATE =
   "Unser Zeichen: {{AKTE_KURZRUBRUM}}, {{AKTE_ZEICHEN}}";
@@ -37,31 +70,215 @@ async function updateSaveAfterSendStateForComposeTab() {
     return;
   }
 
-  const tabs = await browser.tabs.query({
-    active: true,
-    currentWindow: true,
-  });
-  const composeTabId = tabs.length > 0 ? tabs[0].id : null;
-
-  const loginData = await browser.storage.local.get([
-    "username",
-    "password",
-    "serverAddress",
-  ]);
-
-  await browser.runtime.sendMessage({
+  const response = await browser.runtime.sendMessage({
     type: "saveToCaseAfterSend",
     source: "popup_compose",
     caseId: currentSelectedCase.id,
     content: currentSelectedCase.fileNumber,
     selectedCaseFolderID: selectedCaseFolderID,
     selectedTags: getSelectedTagsForCompose(),
-    username: loginData.username,
-    password: loginData.password,
-    serverAddress: loginData.serverAddress,
     currentSelectedCase: currentSelectedCase,
-    composeTabId: composeTabId,
+    composeTabId: composeTabIdFromUrl ?? await getActiveComposeTabId(),
+    chosenManually: caseChosenManually,
+    signature: selectedCaseSignature,
   });
+  if (!response?.ok) {
+    throw new Error(response?.error || i18nMessage("unknownError"));
+  }
+}
+
+// Jede Aktenauswahl bekommt eine Nummer: endet eine ältere (z. B. automatische) Auswahl erst
+// nach einer neueren (z. B. manuellen), wird sie verworfen
+let caseSelectionSeq = 0;
+let selectedCaseSignature = null;
+
+// Übernimmt eine Akte ins Popup und meldet sie dem Hintergrund; Rückmeldung erst nach erfolgreicher Übergabe
+async function applySelectedCase(caseData, loginData, options = {}) {
+  const selectionId = ++caseSelectionSeq;
+  const isStale = () => selectionId !== caseSelectionSeq;
+  const feedback = document.getElementById("feedback");
+  try {
+    // Beim sofortigen Senden darf die alte Akte nicht auf die Antwort
+    // der Metadaten- oder Ordnerabfrage warten.
+    selectedCaseFolderID = options.folderId || null;
+    selectedCaseSignature = options.signature ?? null;
+    currentSelectedCase = { ...caseData };
+    const customizableLabel = document.getElementById("customizableLabel");
+    customizableLabel.textContent = `${caseData.fileNumber}: ${caseData.name}`;
+    document.getElementById("treeContainer").replaceChildren();
+    document.getElementById("partiesList").replaceChildren();
+    updateArchivedCaseNotice(null, false, null);
+    feedback.textContent = "";
+    if (!options.skipBackgroundUpdate) {
+      try {
+        await updateSaveAfterSendStateForComposeTab();
+      } catch (error) {
+        if (!isStale()) {
+          resetCaseSelectionUi();
+          await restoreComposeCaseState();
+          feedback.textContent = i18nMessage("errorPrefix", [error.message]);
+          feedback.style.color = "red";
+        }
+        console.error("Aktenzuordnung fehlgeschlagen:", error);
+        return false;
+      }
+    }
+    if (isStale()) return false;
+    const caseMetaData =
+      options.caseMetaData ||
+      (await getCaseMetaData(
+        caseData.id,
+        loginData.username,
+        loginData.password,
+        loginData.serverAddress,
+      ));
+    const folders = await getCaseFolders(
+      caseData.id,
+      loginData.username,
+      loginData.password,
+      loginData.serverAddress,
+    );
+    if (isStale()) {
+      return false;
+    }
+
+    currentSelectedCase.reason = caseMetaData.reason;
+    caseFolders = folders;
+    displayTreeStructure(caseFolders);
+    if (selectedCaseFolderID) {
+      const folderElement = Array.from(
+        document.querySelectorAll(".treeItem"),
+      ).find((element) => element.dataset.folderId === String(selectedCaseFolderID));
+      if (folderElement) {
+        folderElement.classList.add("selectedItem");
+      } else {
+        selectedCaseFolderID = null;
+        await updateSaveAfterSendStateForComposeTab();
+        if (isStale()) return false;
+      }
+    }
+
+    customizableLabel.textContent = options.labelText
+      ? options.labelText(currentSelectedCase, caseMetaData)
+      : `${caseData.fileNumber}: ${caseData.name} (${caseMetaData.reason || "?"} - ${caseMetaData.lawyer || "?"})`;
+    updateArchivedCaseNotice(caseData.id, caseMetaData.archived, loginData);
+
+    displayParties(caseData.id);
+
+    // "Betreff setzen"-Button einblenden, da eine Akte ausgewählt wurde
+    document.getElementById("setSubjectButton").style.display = "block";
+
+    feedback.textContent = i18nMessage("saveAfterSendFeedback");
+    feedback.style.color = "green";
+    return true;
+  } catch (error) {
+    console.error("Fehler beim Übernehmen der Akte:", error);
+    if (!isStale()) {
+      feedback.textContent = i18nMessage("errorPrefix", [error.message]);
+      feedback.style.color = "red";
+    }
+    return false;
+  }
+}
+
+// Setzt die Anzeige auf "keine Akte" zurück (ohne den Hintergrund zu ändern)
+function resetCaseSelectionUi() {
+  caseSelectionSeq++;
+  selectedCaseSignature = null;
+  caseChosenManually = false;
+  currentSelectedCase = null;
+  selectedCaseFolderID = null;
+  caseFolders = {};
+
+  const customizableLabel = document.getElementById("customizableLabel");
+  customizableLabel.textContent = i18nMessage("noSuggestion");
+  updateArchivedCaseNotice(null, false, null);
+
+  const foldersHeading = document.createElement("h3");
+  foldersHeading.textContent = i18nMessage("foldersHeading");
+  document.getElementById("treeContainer").replaceChildren(foldersHeading);
+  document.getElementById("partiesList").replaceChildren();
+  document
+    .querySelectorAll(".suggestionItem.selected")
+    .forEach((el) => el.classList.remove("selected"));
+}
+
+// Zeigt die Zuordnung, die der Hintergrund für diesen Verfassen-Tab bereits hält; danach entscheidet die
+// Erkennung wie gewohnt (automatisch gewählt: darf aufgehoben werden, von Hand gewählt: bleibt)
+async function restoreComposeCaseState() {
+  const selectionId = caseSelectionSeq;
+  try {
+    const tabs = await queryComposeTabs();
+    if (tabs.length === 0) {
+      return;
+    }
+    const response = await browser.runtime.sendMessage({
+      type: "getComposeCaseState",
+      source: "popup_compose",
+      composeTabId: tabs[0].id,
+    });
+    const state = response?.state;
+    if (!state?.caseData?.id || selectionId !== caseSelectionSeq) {
+      return;
+    }
+    console.log("Bestehende Aktenzuordnung wird übernommen:", state);
+    caseChosenManually = state.chosenManually;
+
+    const tagsSelect = document.getElementById("tagsSelect");
+    for (const option of tagsSelect.options) {
+      option.selected = state.selectedTags.includes(option.value);
+    }
+
+    const loginData = await browser.storage.local.get([
+      "username",
+      "password",
+      "serverAddress",
+    ]);
+    const caseMetaData = await getCaseMetaData(
+      state.caseData.id,
+      loginData.username,
+      loginData.password,
+      loginData.serverAddress,
+    );
+    if (selectionId !== caseSelectionSeq) return;
+    await applySelectedCase(
+      {
+        id: state.caseData.id,
+        name: state.caseData.name || caseMetaData.name,
+        fileNumber: state.caseData.fileNumber || caseMetaData.fileNumber,
+      },
+      loginData,
+      {
+        caseMetaData,
+        folderId: state.selectedCaseFolderID,
+        signature: state.signature,
+        skipBackgroundUpdate: true,
+      },
+    );
+  } catch (error) {
+    console.error("Bestehende Aktenzuordnung konnte nicht übernommen werden:", error);
+    const feedback = document.getElementById("feedback");
+    feedback.textContent = i18nMessage("errorPrefix", [error.message]);
+    feedback.style.color = "red";
+  }
+}
+
+// Hebt eine automatisch gewählte Akte auf, wenn die erneute Erkennung keinen eindeutigen Treffer mehr liefert
+async function clearAutoSelectedCase(tabId) {
+  resetCaseSelectionUi();
+
+  const response = await browser.runtime.sendMessage({
+    type: "clearSaveToCaseAfterSend",
+    source: "popup_compose",
+    composeTabId: tabId,
+  });
+  if (!response?.ok) {
+    throw new Error(response?.error || i18nMessage("unknownError"));
+  }
+
+  const feedback = document.getElementById("feedback");
+  feedback.textContent = i18nMessage("autoCaseSelectionClearedFeedback");
+  feedback.style.color = "orange";
 }
 
 // Ersetzt Platzhalter im Betreff-Template mit Akten-Daten
@@ -110,15 +327,15 @@ document.addEventListener("DOMContentLoaded", async function () {
 
   await fillTagsList();
 
+  // Bestehende Zuordnung dieses Verfassen-Tabs übernehmen (Popup wurde geschlossen und neu geöffnet)
+  await restoreComposeCaseState();
+
   // Automatisch nach Aktenzeichen im Betreff suchen
   await findFileNumberInComposeMessage();
 
   // Prüfe ob bereits ein Betreff vorhanden ist und zeige Button
   try {
-    const tabs = await browser.tabs.query({
-      active: true,
-      currentWindow: true,
-    });
+    const tabs = await queryComposeTabs();
     if (tabs.length > 0) {
       const composeDetails = await browser.compose.getComposeDetails(
         tabs[0].id,
@@ -141,10 +358,7 @@ document.addEventListener("DOMContentLoaded", async function () {
       }
 
       try {
-        const tabs = await browser.tabs.query({
-          active: true,
-          currentWindow: true,
-        });
+        const tabs = await queryComposeTabs();
         if (tabs.length > 0) {
           const tabId = tabs[0].id;
 
@@ -213,14 +427,12 @@ document.addEventListener("DOMContentLoaded", async function () {
         "password",
         "serverAddress",
         "allowRename",
+        "closeComposePopupAfterSaveClick",
       ]);
       let customFilename = null;
       let composeTabId = null;
 
-      const tabs = await browser.tabs.query({
-        active: true,
-        currentWindow: true,
-      });
+      const tabs = await queryComposeTabs();
       if (tabs.length > 0) {
         composeTabId = tabs[0].id;
       }
@@ -244,7 +456,7 @@ document.addEventListener("DOMContentLoaded", async function () {
         }
       }
 
-      browser.runtime.sendMessage({
+      const response = await browser.runtime.sendMessage({
         type: "saveToCaseAfterSend",
         source: "popup_compose",
         caseId: currentSelectedCase.id,
@@ -257,7 +469,22 @@ document.addEventListener("DOMContentLoaded", async function () {
         currentSelectedCase: currentSelectedCase,
         customFilename: customFilename,
         composeTabId: composeTabId,
+        chosenManually: true,
       });
+      if (!response?.ok) {
+        feedback.textContent = i18nMessage("errorPrefix", [
+          response?.error || i18nMessage("unknownError"),
+        ]);
+        feedback.style.color = "red";
+        return;
+      }
+
+      caseChosenManually = true;
+      // Optional (Einstellungen): Fenster schließen, die Speicherung nach dem Senden liegt im Hintergrund-Skript
+      if (settings.closeComposePopupAfterSaveClick) {
+        window.close();
+        return;
+      }
 
       feedback.textContent = i18nMessage("saveAfterSendFeedback");
       feedback.style.color = "green";
@@ -382,7 +609,7 @@ async function searchCasesApi(
   password,
   serverAddress,
   searchString,
-  includeArchived = false,
+  includeArchived = true,
 ) {
   // API erfordert mindestens 3 Zeichen
   if (!searchString || searchString.length < 3) {
@@ -554,142 +781,30 @@ async function searchCases(query) {
       }
       resultsListElement.appendChild(div);
     });
+    // Abgelegte Akten nachträglich markieren, die Treffer sind schon sichtbar
+    markArchivedSearchResults(results, resultsListElement, loginData);
 
     // Event-Handler für Suchergebnisse
     document.querySelectorAll(".resultItem").forEach((item) => {
       item.addEventListener("click", async function () {
-        // Setze die ausgewählte Akte basierend auf dem Klick
-        const caseId = this.getAttribute("data-id");
-        const caseName = this.getAttribute("data-name");
-        const caseFileNumber = this.getAttribute("data-file-number");
-
-        console.log("Ausgewählter Fall - ID:", caseId);
-        console.log("Ausgewählter Fall - Name:", caseName);
-        console.log("Ausgewählter Fall - Aktenzeichen:", caseFileNumber);
-
-        currentSelectedCase = {
-          id: caseId,
-          name: caseName,
-          fileNumber: caseFileNumber,
+        caseChosenManually = true;
+        const caseData = {
+          id: this.getAttribute("data-id"),
+          name: this.getAttribute("data-name"),
+          fileNumber: this.getAttribute("data-file-number"),
         };
-
-        const loginData = await browser.storage.local.get([
-          "username",
-          "password",
-          "serverAddress",
-        ]);
-
-        // Hole die Metadaten des Falls, einschließlich `reason`
-        const caseMetaData = await getCaseMetaData(
-          currentSelectedCase.id,
-          loginData.username,
-          loginData.password,
-          loginData.serverAddress,
-        );
-
-        // Aktualisiere die `currentSelectedCase` mit dem `reason`
-        currentSelectedCase.reason = caseMetaData.reason;
-
-        // Lade die Ordner des ausgewählten Falls und aktualisiere die Struktur
-        caseFolders = await getCaseFolders(
-          currentSelectedCase.id,
-          loginData.username,
-          loginData.password,
-          loginData.serverAddress,
-        );
-        displayTreeStructure(caseFolders);
-
-        // Aktualisiere das Label mit den Falldetails, einschließlich `reason`, falls vorhanden
-        const customizableLabel = document.getElementById("customizableLabel");
-        customizableLabel.textContent = `${currentSelectedCase.fileNumber}: ${currentSelectedCase.name} - ${currentSelectedCase.reason || i18nMessage("noReasonGiven")}`;
-
-        // Beteiligte anzeigen
-        displayParties(currentSelectedCase.id);
-
-        // Aktualisiere den Betreff im Compose-Fenster
-        try {
-          // Aktiven Tab im Compose-Fenster ermitteln
-          const tabs = await browser.tabs.query({
-            active: true,
-            currentWindow: true,
-          });
-          if (tabs.length > 0) {
-            const tabId = tabs[0].id;
-
-            // Aktuelle Compose-Details abrufen
-            const composeDetails =
-              await browser.compose.getComposeDetails(tabId);
-
-            console.log("Compose-Details:", composeDetails);
-            console.log(
-              "currentSelectedCase für Betreff:",
-              currentSelectedCase,
-            );
-
-            // Betreff nur aktualisieren, wenn die Aktenzeichen-Nummer noch nicht im Betreff steht
-            if (
-              !composeDetails.subject ||
-              !composeDetails.subject.includes(currentSelectedCase.fileNumber)
-            ) {
-              // Betreff-Template aus Einstellungen laden oder Standard verwenden
-              const settings =
-                await browser.storage.local.get("subjectTemplate");
-              const template =
-                settings.subjectTemplate || DEFAULT_SUBJECT_TEMPLATE;
-
-              // Neuen Betreff mit Template und Platzhalter-Ersetzung erstellen
-              const newSubject = replaceSubjectPlaceholders(
-                template,
-                currentSelectedCase,
-                caseMetaData,
-              );
-
-              // Compose-Details mit neuem Betreff aktualisieren
-              await browser.compose.setComposeDetails(tabId, {
-                subject: newSubject,
-              });
-
-              console.log("Betreff aktualisiert:", newSubject);
-            } else {
-              console.log(
-                "Betreff nicht aktualisiert, da die Aktenzeichen-Nummer bereits enthalten ist",
-              );
-            }
-          } else {
-            console.error(
-              "Kein aktiver Tab gefunden für Betreff-Aktualisierung",
-            );
-          }
-        } catch (error) {
-          console.error("Fehler beim Aktualisieren des Betreffs:", error);
-        }
-
-        // Führe die Aktion aus, die sonst der Button ausgelöst hätte
-        browser.storage.local
-          .get(["username", "password", "serverAddress"])
-          .then((result) => {
-            browser.runtime.sendMessage({
-              type: "saveToCaseAfterSend",
-              source: "popup_compose",
-              caseId: currentSelectedCase.id,
-              content: currentSelectedCase.fileNumber,
-              selectedCaseFolderID: selectedCaseFolderID,
-              selectedTags: getSelectedTagsForCompose(),
-              username: result.username,
-              password: result.password,
-              serverAddress: result.serverAddress,
-              currentSelectedCase: currentSelectedCase,
-              composeTabId: tabId,
-            });
-
-            // Setze Feedback-Text und -Farbe
-            const feedback = document.getElementById("feedback");
-            feedback.textContent = i18nMessage("saveAfterSendFeedback");
-            feedback.style.color = "green";
-          });
+        console.log("Ausgewählter Fall:", caseData);
 
         // Blende die Ergebnissliste aus
         document.getElementById("resultsList").style.display = "none";
+        document
+          .querySelectorAll(".suggestionItem.selected")
+          .forEach((el) => el.classList.remove("selected"));
+
+        await applySelectedCase(caseData, loginData, {
+          labelText: (selectedCase) =>
+            `${selectedCase.fileNumber}: ${selectedCase.name} - ${selectedCase.reason || i18nMessage("noReasonGiven")}`,
+        });
       });
     });
   } catch (error) {
@@ -808,6 +923,8 @@ async function getCaseMetaData(caseId, username, password, serverAddress) {
         extractedData.custom3 = data.custom3;
       }
 
+      extractedData.archived = isArchivedValue(data.archived);
+
       return extractedData;
     });
 }
@@ -871,6 +988,147 @@ async function getPartiesInCase(caseId, username, password, serverAddress) {
 }
 
 // Funktion zum Anzeigen der Beteiligten einer Akte
+const EMAIL_ADDRESS_PATTERN = /[^\s<>"',;:]+@[^\s<>"',;]+/g;
+
+// Alle Adressen eines Kontakts (email, emailHome, emailMisc), auch mehrere pro Feld
+// oder im Format "Name <adresse>"; die erste ist die Hauptadresse
+function collectContactEmails(contact) {
+  const emails = [];
+  for (const value of [contact.email, contact.emailHome, contact.emailMisc]) {
+    for (const match of (value || "").matchAll(EMAIL_ADDRESS_PATTERN)) {
+      const email = match[0].toLowerCase();
+      if (!emails.includes(email)) {
+        emails.push(email);
+      }
+    }
+  }
+  return emails;
+}
+
+async function getActiveComposeTabId() {
+  const tabs = await queryComposeTabs();
+  if (tabs.length === 0) {
+    console.log("Kein aktiver Tab gefunden.");
+    return null;
+  }
+  return tabs[0].id;
+}
+
+// Erneuter Klick auf das aktuelle Feld entfernt den Beteiligten, ein anderes Feld verschiebt ihn dorthin.
+// Beim Verschieben bleiben die tatsächlich eingetragenen Adressen erhalten (z. B. die private statt der
+// Hauptadresse), Adressen des Beteiligten in weiteren Feldern bleiben unverändert. Der Betreff wird nur
+// über "Betreff setzen" geändert (#111).
+async function toggleRecipient(party, field) {
+  const feedback = document.getElementById("feedback");
+  try {
+    const tabId = await getActiveComposeTabId();
+    if (tabId === null) {
+      return;
+    }
+    const composeDetails = await browser.compose.getComposeDetails(tabId);
+    const recipientLists = getRecipientLists(composeDetails);
+    const added = togglePartyAddress(recipientLists, party, field);
+    const fieldLabel = i18nMessage(`recipientField_${field}`);
+    const message = added
+      ? i18nMessage("recipientAddedFeedback", [`${fieldLabel}: ${party.displayName}`])
+      : i18nMessage("recipientRemovedFeedback", [party.displayName]);
+
+    await browser.compose.setComposeDetails(tabId, recipientLists);
+    await refreshRecipientHighlights();
+
+    feedback.textContent = message;
+    feedback.style.color = "green";
+    setTimeout(() => {
+      feedback.textContent = "";
+    }, 3000);
+  } catch (error) {
+    console.error("Fehler beim Aktualisieren des Compose-Fensters:", error);
+    feedback.textContent = i18nMessage("errorPrefix", [error.message]);
+    feedback.style.color = "red";
+  }
+}
+
+// Entfernt alle Empfänger aus An, CC und BCC
+async function resetRecipients() {
+  const feedback = document.getElementById("feedback");
+  try {
+    const tabId = await getActiveComposeTabId();
+    if (tabId === null) {
+      return;
+    }
+    await browser.compose.setComposeDetails(tabId, { to: [], cc: [], bcc: [] });
+    await refreshRecipientHighlights();
+    feedback.textContent = i18nMessage("recipientsResetFeedback");
+    feedback.style.color = "green";
+    setTimeout(() => {
+      feedback.textContent = "";
+    }, 3000);
+  } catch (error) {
+    console.error("Fehler beim Zurücksetzen der Empfänger:", error);
+    feedback.textContent = i18nMessage("errorPrefix", [error.message]);
+    feedback.style.color = "red";
+  }
+}
+
+// Zeigt den aktuellen Betreff im Fenstertitel, damit klar ist, zu welcher Nachricht das Fenster gehört
+async function refreshComposeTitle() {
+  const tabId = await getActiveComposeTabId();
+  if (tabId === null) {
+    return;
+  }
+  const { subject } = await browser.compose.getComposeDetails(tabId);
+  const subjectText = subject || i18nMessage("composeNoSubject");
+  document.title = `${i18nMessage("composePopupTitle")}: ${subjectText}`;
+}
+
+// Hebt bei jedem Beteiligten den Button des Feldes hervor, in dem er gerade steht
+async function refreshRecipientHighlights() {
+  const partyItems = document.querySelectorAll(".partyItem[data-emails]");
+  if (partyItems.length === 0) {
+    return;
+  }
+  const tabId = await getActiveComposeTabId();
+  if (tabId === null) {
+    return;
+  }
+  const recipientLists = getRecipientLists(
+    await browser.compose.getComposeDetails(tabId),
+  );
+  partyItems.forEach((item) => {
+    const emails = item.dataset.emails.split(" ");
+    const fields = RECIPIENT_FIELDS.filter((field) =>
+      recipientLists[field].some((r) => emails.includes(getRecipientEmail(r))),
+    );
+    item.classList.toggle("isRecipient", fields.length > 0);
+    item.querySelectorAll("button[data-field]").forEach((button) => {
+      button.classList.toggle("active", fields.includes(button.dataset.field));
+    });
+  });
+}
+
+// Empfänger können auch direkt im Compose-Fenster geändert werden, daher regelmäßig abgleichen
+window.addEventListener("focus", () => {
+  refreshRecipientHighlights().catch((error) =>
+    console.error("Fehler beim Abgleich der Empfänger:", error),
+  );
+});
+setInterval(() => {
+  refreshRecipientHighlights().catch((error) =>
+    console.error("Fehler beim Abgleich der Empfänger:", error),
+  );
+  refreshComposeTitle().catch((error) =>
+    console.error("Fehler beim Aktualisieren des Fenstertitels:", error),
+  );
+  rerunDetectionIfChanged().catch((error) =>
+    console.error("Fehler bei der erneuten Aktenerkennung:", error),
+  );
+}, 2000);
+document.addEventListener("DOMContentLoaded", () => {
+  refreshComposeTitle().catch((error) =>
+    console.error("Fehler beim Aktualisieren des Fenstertitels:", error),
+  );
+});
+
 async function displayParties(caseId) {
   try {
     if (!caseId) {
@@ -891,6 +1149,11 @@ async function displayParties(caseId) {
       loginData.password,
       loginData.serverAddress,
     );
+
+    // Inzwischen wurde eine andere Akte gewählt oder die Auswahl aufgehoben
+    if (String(currentSelectedCase?.id) !== String(caseId)) {
+      return;
+    }
 
     // Container für die Beteiligten leeren
     const partiesListElement = document.getElementById("partiesList");
@@ -919,11 +1182,13 @@ async function displayParties(caseId) {
           );
 
           // Nur Beteiligte mit E-Mail-Adresse anzeigen
-          if (addressDetails.email) {
+          const emails = collectContactEmails(addressDetails);
+          if (emails.length > 0) {
             partiesWithEmails.push({
               name: addressDetails.name,
               firstName: addressDetails.firstName,
-              email: addressDetails.email,
+              email: emails[0],
+              emails: emails,
               involvementType: party.involvementType,
               reference: party.reference, // Referenz aus der Partei-Information hinzufügen
             });
@@ -937,6 +1202,10 @@ async function displayParties(caseId) {
       }
     }
 
+    if (String(currentSelectedCase?.id) !== String(caseId)) {
+      return;
+    }
+
     // Beteiligte alphabetisch nach Namen sortieren
     partiesWithEmails.sort((a, b) => {
       const nameA = a.name + (a.firstName ? `, ${a.firstName}` : "");
@@ -944,16 +1213,26 @@ async function displayParties(caseId) {
       return nameA.localeCompare(nameB);
     });
 
+    // Button "Empfänger zurücksetzen"
+    const resetButton = document.createElement("button");
+    resetButton.type = "button";
+    resetButton.className = "resetRecipientsButton";
+    resetButton.textContent = i18nMessage("resetRecipientsButton");
+    resetButton.addEventListener("click", resetRecipients);
+    partiesListElement.appendChild(resetButton);
+
     // Beteiligten-Liste erstellen
     partiesWithEmails.forEach((party) => {
       const div = document.createElement("div");
       div.className = "partyItem";
+      div.dataset.emails = party.emails.join(" ");
 
       // Namen formatieren
       let displayName = party.name;
       if (party.firstName) {
         displayName += `, ${party.firstName}`;
       }
+      party.displayName = displayName;
 
       // Involvementtype als Badge hinzufügen
       let involvementBadge = "";
@@ -967,122 +1246,32 @@ async function displayParties(caseId) {
         referenceInfo = ` - Zeichen: ${party.reference}`;
       }
 
-      div.textContent = `${displayName}${involvementBadge}${referenceInfo} (${party.email})`;
-      div.setAttribute("data-email", party.email);
-      div.setAttribute("data-name", displayName);
+      // Klick auf den Namen wirkt wie der Button "An"
+      const label = document.createElement("span");
+      label.className = "partyLabel";
+      label.textContent = `${displayName}${involvementBadge}${referenceInfo} (${party.email})`;
+      label.addEventListener("click", () => toggleRecipient(party, "to"));
+      div.appendChild(label);
 
-      // Referenz als Datenattribut speichern, falls vorhanden
-      if (party.reference) {
-        div.setAttribute("data-reference", party.reference);
+      // Buttons für An / CC / BCC
+      const buttons = document.createElement("span");
+      buttons.className = "partyRecipientButtons";
+      for (const field of RECIPIENT_FIELDS) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.dataset.field = field;
+        button.textContent = i18nMessage(`recipientField_${field}`);
+        button.addEventListener("click", (event) => {
+          event.stopPropagation();
+          toggleRecipient(party, field);
+        });
+        buttons.appendChild(button);
       }
-
-      // Event-Listener für Klick auf Beteiligten
-      div.addEventListener("click", async function () {
-        const email = this.getAttribute("data-email");
-        const name = this.getAttribute("data-name");
-        const reference = this.getAttribute("data-reference");
-
-        try {
-          // Aktiven Tab im Compose-Fenster ermitteln
-          const tabs = await browser.tabs.query({
-            active: true,
-            currentWindow: true,
-          });
-          if (tabs.length === 0) {
-            console.log("Kein aktiver Tab gefunden.");
-            return;
-          }
-
-          const tabId = tabs[0].id;
-
-          // Aktuelle Compose-Details abrufen
-          const composeDetails = await browser.compose.getComposeDetails(tabId);
-
-          // Aktualisierte Liste der Empfänger erstellen
-          let recipients = [];
-          if (composeDetails.to) {
-            if (Array.isArray(composeDetails.to)) {
-              recipients = [...composeDetails.to];
-            } else {
-              recipients = [composeDetails.to];
-            }
-          }
-
-          // Neuen Empfänger formatieren und hinzufügen
-          const formattedRecipient = `${name} <${email}>`;
-
-          // Prüfen, ob der Empfänger bereits in der Liste ist
-          const emailExists = recipients.some((recipient) => {
-            if (typeof recipient === "string") {
-              return recipient.includes(email);
-            } else if (recipient.nodeId) {
-              return false; // NodeID kann nicht geprüft werden ohne weitere Infos
-            }
-            return false;
-          });
-
-          // Nur hinzufügen, wenn die E-Mail noch nicht in der Liste ist
-          if (!emailExists) {
-            recipients.push(formattedRecipient);
-          }
-
-          // Betreff aktualisieren, wenn eine Referenz vorhanden ist
-          let updatedSubject = composeDetails.subject || "";
-          if (reference) {
-            // Prüfen, ob die Referenz bereits im Betreff vorhanden ist
-            if (!updatedSubject.includes(reference)) {
-              // Referenz zum Betreff hinzufügen mit dem Format "Zeichen: [referenz]"
-              updatedSubject = updatedSubject.trim()
-                ? `${updatedSubject.trim()} (Zeichen: ${reference})`
-                : `Zeichen: ${reference}`;
-            }
-          }
-
-          // Compose-Details aktualisieren (Empfänger und möglicherweise Betreff)
-          const updateDetails = {
-            to: recipients,
-          };
-
-          // Betreff nur hinzufügen, wenn er geändert wurde
-          if (updatedSubject !== composeDetails.subject) {
-            updateDetails.subject = updatedSubject;
-          }
-
-          await browser.compose.setComposeDetails(tabId, updateDetails);
-
-          // Feedback-Nachricht vorbereiten
-          let feedbackMessage = `E-Mail-Adresse hinzugefügt: ${formattedRecipient}`;
-          if (reference && updatedSubject !== composeDetails.subject) {
-            feedbackMessage += `, Zeichen "${reference}" zum Betreff hinzugefügt`;
-          }
-
-          // Feedback anzeigen
-          const feedback = document.getElementById("feedback");
-          feedback.textContent = !emailExists
-            ? feedbackMessage
-            : `E-Mail-Adresse existiert bereits: ${email}${reference ? `, Zeichen "${reference}" zum Betreff hinzugefügt` : ""}`;
-          feedback.style.color = !emailExists ? "green" : "orange";
-
-          // Feedback nach 3 Sekunden zurücksetzen
-          setTimeout(() => {
-            feedback.textContent = "";
-          }, 3000);
-        } catch (error) {
-          console.error(
-            "Fehler beim Aktualisieren des Compose-Fensters:",
-            error,
-          );
-
-          // Fehlermeldung anzeigen
-          const feedback = document.getElementById("feedback");
-          feedback.textContent =
-            "Fehler beim Aktualisieren des Compose-Fensters";
-          feedback.style.color = "red";
-        }
-      });
+      div.appendChild(buttons);
 
       partiesListElement.appendChild(div);
     });
+    await refreshRecipientHighlights();
   } catch (error) {
     console.error("Fehler beim Anzeigen der Beteiligten:", error);
 
@@ -1102,6 +1291,7 @@ function createTreeElement(obj) {
 
   const element = document.createElement("div");
   element.className = "treeItem";
+  element.dataset.folderId = obj.id;
   element.textContent = obj.name;
   element.style.paddingLeft = "20px";
   element.style.cursor = "pointer";
@@ -1412,543 +1602,36 @@ async function updateData(feedback, progressBar) {
   }
 }
 
-// Hilfsfunktion: Extrahiert Empfänger-Name und E-Mail aus To/CC-Felder
-function parseRecipientsFromComposeDetails(composeDetails) {
-  const recipients = [];
-
-  try {
-    // Sammle alle Empfänger (To, Cc)
-    const allRecipients = [
-      ...(composeDetails.to || []),
-      ...(composeDetails.cc || []),
-    ];
-
-    for (const recipient of allRecipients) {
-      const parsed = {
-        name: "",
-        email: "",
-        lastName: "",
-      };
-
-      // Format 1: "Max Mustermann" <max@example.com>
-      const nameEmailMatch = recipient.match(/^"?([^"<]+)"?\s*<([^>]+)>/);
-      if (nameEmailMatch) {
-        parsed.name = nameEmailMatch[1].trim();
-        parsed.email = nameEmailMatch[2].trim();
-
-        // Extrahiere Nachnamen (letztes Wort)
-        const nameParts = parsed.name.split(/\s+/);
-        parsed.lastName = nameParts[nameParts.length - 1];
-      } else {
-        // Format 2: max@example.com (nur E-Mail)
-        const emailOnlyMatch = recipient.match(/([^\s<>]+@[^\s<>]+)/);
-        if (emailOnlyMatch) {
-          parsed.email = emailOnlyMatch[1].trim();
-
-          // Versuche Namen aus E-Mail zu extrahieren
-          const emailPrefix = parsed.email.split("@")[0];
-          parsed.name = emailPrefix.replace(/[._-]/g, " ");
-          parsed.lastName = parsed.name.split(/\s+/).pop();
-        }
-      }
-
-      if (parsed.email) {
-        recipients.push(parsed);
-      }
-    }
-  } catch (error) {
-    console.log("Fehler beim Parsen der Empfänger:", error);
-  }
-
-  return recipients;
-}
-
-// Hilfsfunktion: Extrahiert Namen nach Slash (Edge-Case: /Name Format)
-function extractSlashNames(text) {
-  const slashPattern = /\/([A-Za-zÄÖÜäöüß]{3,})/g;
-  const names = new Set();
-
-  let match;
-  while ((match = slashPattern.exec(text)) !== null) {
-    names.add(match[1].toLowerCase());
-  }
-
-  return Array.from(names);
-}
-
-// Hilfsfunktion: Reverse-Suche - Findet Worte aus case.name im Text
-function matchCaseNameInText(caseName, emailText) {
-  if (!caseName || !emailText) return 0;
-
-  // Extrahiere bedeutungsvolle Worte aus case.name (>3 Zeichen, keine Stopwords)
-  const stopwords = [
-    "und",
-    "oder",
-    "der",
-    "die",
-    "das",
-    "gegen",
-    "für",
-    "mit",
-    "von",
-    "bei",
-  ];
-  const caseWords = caseName
-    .split(/[\s\-_,;.()]+/)
-    .filter(
-      (word) => word.length > 3 && !stopwords.includes(word.toLowerCase()),
-    )
-    .map((word) => word.toLowerCase());
-
-  if (caseWords.length === 0) return 0;
-
-  const emailTextLower = emailText.toLowerCase();
-  let matchedWords = 0;
-
-  for (const word of caseWords) {
-    if (emailTextLower.includes(word)) {
-      matchedWords++;
-    }
-  }
-
-  const matchRatio = matchedWords / caseWords.length;
-
-  // Scoring basierend auf Match-Ratio
-  if (matchRatio >= 1.0) {
-    return 45; // Alle Worte gefunden
-  } else if (matchRatio >= 0.5) {
-    return 35; // Mindestens 50% der Worte
-  } else if (matchRatio >= 0.3) {
-    return 25; // 30-50% der Worte
-  }
-
-  return 0;
-}
-
-// Hilfsfunktion: Vergleicht Empfänger mit case.name (Fuzzy-Matching)
-function matchRecipientWithCaseName(recipient, caseName) {
-  if (!recipient.name && !recipient.email) return 0;
-  if (!caseName) return 0;
-
-  const caseNameLower = caseName.toLowerCase();
-  let score = 0;
-
-  // Strategie 1: Nachname im case.name
-  if (recipient.lastName && recipient.lastName.length > 2) {
-    const lastNameLower = recipient.lastName.toLowerCase();
-    if (caseNameLower.includes(lastNameLower)) {
-      score = 40;
-      console.log(
-        `Empfänger-Match (Nachname): "${recipient.lastName}" in "${caseName}"`,
-      );
-      return score;
-    }
-  }
-
-  // Strategie 2: Vollständiger Name
-  if (recipient.name && recipient.name.length > 3) {
-    const nameLower = recipient.name.toLowerCase();
-
-    if (caseNameLower.includes(nameLower)) {
-      score = 45;
-      console.log(
-        `Empfänger-Match (Voller Name): "${recipient.name}" in "${caseName}"`,
-      );
-      return score;
-    }
-
-    // Einzelne Worte prüfen
-    const nameWords = recipient.name
-      .split(/\s+/)
-      .filter((word) => word.length > 2);
-    let matchedWords = 0;
-
-    for (const word of nameWords) {
-      if (caseNameLower.includes(word.toLowerCase())) {
-        matchedWords++;
-      }
-    }
-
-    if (nameWords.length > 0 && matchedWords >= nameWords.length / 2) {
-      score = 30;
-      console.log(
-        `Empfänger-Match (Teil-Name): ${matchedWords}/${nameWords.length} Worte in "${caseName}"`,
-      );
-      return score;
-    }
-  }
-
-  // Strategie 3: E-Mail-Prefix
-  if (recipient.email) {
-    const emailPrefix = recipient.email.split("@")[0].toLowerCase();
-
-    if (emailPrefix.length > 3 && caseNameLower.includes(emailPrefix)) {
-      score = 25;
-      console.log(
-        `Empfänger-Match (E-Mail-Prefix): "${emailPrefix}" in "${caseName}"`,
-      );
-      return score;
-    }
-
-    const emailParts = emailPrefix
-      .split(/[._-]/)
-      .filter((part) => part.length > 2);
-    let matchedParts = 0;
-
-    for (const part of emailParts) {
-      if (caseNameLower.includes(part)) {
-        matchedParts++;
-      }
-    }
-
-    if (emailParts.length > 0 && matchedParts > 0) {
-      score = 20;
-      console.log(
-        `Empfänger-Match (E-Mail-Teile): ${matchedParts}/${emailParts.length} Teile in "${caseName}"`,
-      );
-      return score;
-    }
-  }
-
-  return 0;
-}
-
-// Hilfsfunktion: Extrahiert potenzielle Aktenzeichen aus Text mit Regex-Mustern
-function extractFileNumberPatterns(text) {
-  const patterns = [
-    // AZ: / Az.: / Aktenzeichen Präfixe mit verschiedenen Formaten
-    /(?:AZ|Az|Aktenzeichen)[:\.\s]+([0-9]{1,4}[\/\-_][0-9]{1,6}(?:[\/\-_][A-Za-z0-9]+)?)/gi,
-    // Bracket-Format: [2024/123] oder [2024-123-ABC]
-    /\[([0-9]{1,4}[\/\-_][0-9]{1,6}(?:[\/\-_][A-Za-z0-9]+)?)\]/g,
-    // Jahr/Nummer Format (häufigster Fall): 2024/123 oder 2024-123 etc.
-    /\b([0-9]{2,4}[\/\-_][0-9]{1,6}(?:[\/\-_][A-Za-z0-9]+)?)\b/g,
-  ];
-
-  const extractedNumbers = new Set();
-
-  for (const pattern of patterns) {
-    let match;
-    while ((match = pattern.exec(text)) !== null) {
-      // Match kann in Gruppe 1 sein (bei Präfix-Patterns) oder Gruppe 0 (bei direkten Patterns)
-      const fileNumber = match[1] || match[0];
-      if (fileNumber && fileNumber.trim()) {
-        extractedNumbers.add(fileNumber.trim());
-      }
-    }
-  }
-
-  return Array.from(extractedNumbers);
-}
-
-// Hilfsfunktion: Berechnet Confidence-Prozent basierend auf Score
-function calculateConfidence(score) {
-  // Max Score: 100 (Betreff) + 15 (Empfänger-Bonus 30% von 45) = 115
-  // Mapping Score → Confidence %
-  if (score >= 100) return Math.min(100, Math.round(85 + (score - 100) * 1.5)); // 85-100%
-  if (score >= 50) return Math.round(60 + (score - 50) * 0.5); // 60-85%
-  if (score >= 25) return Math.round(40 + (score - 25) * 0.8); // 40-60%
-  if (score >= 5) return Math.round(20 + (score - 5)); // 20-40%
-  return Math.round(score * 4); // 0-20%
-}
-
-// Hilfsfunktion: Findet Top N Matches mit case-insensitive Suche und Regex-Fallback
-function findBestMatchesInSubject(
-  subject,
-  casesArray,
-  composeDetails,
-  maxResults = 3,
-) {
-  // Performance: toLowerCase nur einmal
-  const subjectLower = subject.toLowerCase();
-  let extractedNumbers = null; // Lazy loading - nur bei Bedarf extrahieren
-
-  // Parse Empfänger (To/CC) aus composeDetails
-  const recipients = composeDetails
-    ? parseRecipientsFromComposeDetails(composeDetails)
-    : [];
-  console.log("Parsed Recipients:", recipients);
-
-  const allMatches = [];
-
-  for (let item of casesArray) {
-    const fileNumber = item.fileNumber;
-    const fileNumberLower = fileNumber.toLowerCase();
-    let score = 0;
-    let method = "";
-    let recipientScore = 0;
-
-    // Exakte Suche (case-insensitive)
-    if (subjectLower.includes(fileNumberLower)) {
-      score = 100;
-      method = "Exakter Match im Betreff";
-    } else {
-      // Fallback: Regex-Extraktion (lazy - nur einmal ausführen)
-      if (extractedNumbers === null) {
-        extractedNumbers = extractFileNumberPatterns(subject);
-      }
-
-      for (const extracted of extractedNumbers) {
-        if (extracted.toLowerCase() === fileNumberLower) {
-          score = 50;
-          method = "Regex-Extraktion";
-          break;
-        }
-      }
-    }
-
-    // Reverse-Suche: case.name im Betreff
-    let caseNameScore = 0;
-    if (score === 0) {
-      // Nur wenn kein Aktenzeichen gefunden
-      caseNameScore = matchCaseNameInText(item.name, subject);
-      if (caseNameScore > 0) {
-        score = caseNameScore;
-        method = "case.name im Betreff";
-      }
-    }
-
-    // Edge-Case: /Name Format im Betreff
-    let slashNameScore = 0;
-    if (score === 0) {
-      // Nur wenn noch kein Match
-      const slashNames = extractSlashNames(subject);
-      if (slashNames.length > 0) {
-        // Prüfe ob einer der slash-Namen in case.name vorkommt
-        for (const name of slashNames) {
-          if (item.name.toLowerCase().includes(name)) {
-            slashNameScore = 35;
-            score = slashNameScore;
-            method = "/Name Format";
-            break;
-          }
-        }
-      }
-    }
-
-    // Empfänger-Matching: Vergleiche mit case.name
-    // Prüfe alle Empfänger, nimm höchsten Score
-    if (recipients.length > 0) {
-      for (const recipient of recipients) {
-        const currentRecipientScore = matchRecipientWithCaseName(
-          recipient,
-          item.name,
-        );
-        if (currentRecipientScore > recipientScore) {
-          recipientScore = currentRecipientScore;
-        }
-      }
-    }
-
-    // Kombiniere Scores:
-    // - Aktenzeichen (100-50): Höchste Priorität
-    // - case.name Match (45-35): Mittlere Priorität
-    // - Empfänger/Slash (40-35): Als Bonus oder Haupt-Score
-    let finalScore = score;
-    let matchType = method;
-
-    if (score >= 50 && recipientScore > 0) {
-      // Aktenzeichen + Empfänger: Bonus
-      finalScore = score + Math.round(recipientScore * 0.3);
-      matchType = method + " + Empfänger-Bonus";
-    } else if (score > 0 && score < 50 && recipientScore > 0) {
-      // case.name/Regex + Empfänger: Addiere beide
-      finalScore = score + recipientScore;
-      matchType = method + " + Empfänger";
-    } else if (score === 0 && recipientScore > 0) {
-      // Nur Empfänger: Verwende Empfänger-Score
-      finalScore = recipientScore;
-      matchType = "Empfänger-Match";
-    }
-
-    // Sammle alle Matches mit Score > 0
-    if (finalScore > 0) {
-      allMatches.push({
-        item: item,
-        score: finalScore,
-        method: matchType,
-        recipientScore: recipientScore,
-        confidence: calculateConfidence(finalScore),
-      });
-    }
-  }
-
-  // Sortiere nach Score (höchster zuerst)
-  allMatches.sort((a, b) => b.score - a.score);
-
-  // Gib Top N zurück
-  const topMatches = allMatches.slice(0, maxResults);
-
-  console.log(
-    `Gefundene Matches: ${allMatches.length}, Top ${maxResults}:`,
-    topMatches,
-  );
-
-  return topMatches;
-}
-
-async function findServerMatchesInSubject(subject, loginData) {
-  const extractedPatterns = extractFileNumberPatterns(subject);
-  const subjectLower = subject.toLowerCase();
-  const matches = [];
-  const seenIds = new Set();
-
-  for (const pattern of extractedPatterns) {
-    if (pattern.length < 3) {
-      continue;
-    }
-
-    try {
-      const results = await searchCasesApi(
-        loginData.username,
-        loginData.password,
-        loginData.serverAddress,
-        pattern,
-      );
-
-      for (const item of results) {
-        if (seenIds.has(item.id)) {
-          continue;
-        }
-
-        seenIds.add(item.id);
-        const fileNumberInSubject = subjectLower.includes(
-          item.fileNumber.toLowerCase(),
-        );
-        const score = fileNumberInSubject ? 100 : 80;
-
-        matches.push({
-          item: item,
-          score: score,
-          method: fileNumberInSubject
-            ? "Server-Aktenzeichen"
-            : "Beteiligtenzeichen",
-          confidence: calculateConfidence(score),
-        });
-      }
-    } catch (error) {
-      console.error("Fehler bei Server-Suche für Muster:", pattern, error);
-    }
-  }
-
-  return matches;
-}
-
-function mergeCaseMatches(primaryMatches, serverMatches, maxResults = 3) {
-  const matchesById = new Map();
-
-  for (const match of primaryMatches) {
-    matchesById.set(match.item.id, match);
-  }
-
-  for (const match of serverMatches) {
-    const existingMatch = matchesById.get(match.item.id);
-    if (!existingMatch || match.score > existingMatch.score) {
-      matchesById.set(match.item.id, match);
-    }
-  }
-
-  return Array.from(matchesById.values())
-    .sort((a, b) => b.score - a.score)
-    .slice(0, maxResults);
-}
-
 // Funktion: Wählt einen Vorschlag aus und lädt den Case
-async function selectSuggestion(match, loginData, tabId) {
+async function selectSuggestion(match, loginData, signature = null) {
   const item = match.item;
-
-  console.log("Vorschlag gewählt - ID: " + item.id);
-  console.log("Vorschlag gewählt - Name: " + item.name);
+  console.log("Vorschlag gewählt - ID: " + item.id + ", Name: " + item.name);
   console.log(
     "Match Score: " + match.score + ", Confidence: " + match.confidence + "%",
   );
-
-  currentSelectedCase = {
-    id: item.id,
-    name: item.name,
-    fileNumber: item.fileNumber,
-  };
-
-  // Lade Case-Details (metadata bereits vorhanden wenn aus displaySuggestions)
-  let caseMetaData;
-  if (match.metadata) {
-    caseMetaData = match.metadata;
-  } else {
-    caseMetaData = await getCaseMetaData(
-      item.id,
-      loginData.username,
-      loginData.password,
-      loginData.serverAddress,
-    );
-  }
-  console.log("caseMetaData:", caseMetaData);
-
-  // Aktualisiere den currentSelectedCase mit dem reason
-  currentSelectedCase.reason = caseMetaData.reason;
-
-  // Ordner des Cases laden
-  caseFolders = await getCaseFolders(
-    item.id,
-    loginData.username,
-    loginData.password,
-    loginData.serverAddress,
+  return applySelectedCase(
+    { id: item.id, name: item.name, fileNumber: item.fileNumber },
+    loginData,
+    // metadata ist vorhanden, wenn der Vorschlag aus displaySuggestions kommt
+    { caseMetaData: match.metadata, signature },
   );
-  displayTreeStructure(caseFolders);
-
-  // Beteiligte anzeigen
-  displayParties(item.id);
-
-  // Label aktualisieren
-  const customizableLabel = document.getElementById("customizableLabel");
-  if (customizableLabel) {
-    customizableLabel.textContent = `${item.fileNumber}: ${item.name} (${caseMetaData.reason || "?"} - ${caseMetaData.lawyer || "?"})`;
-  }
-
-  // Automatisch Speichern nach Senden aktivieren
-  browser.runtime.sendMessage({
-    type: "saveToCaseAfterSend",
-    source: "popup_compose",
-    caseId: currentSelectedCase.id,
-    content: currentSelectedCase.fileNumber,
-    selectedCaseFolderID: selectedCaseFolderID,
-    selectedTags: getSelectedTagsForCompose(),
-    username: loginData.username,
-    password: loginData.password,
-    serverAddress: loginData.serverAddress,
-    currentSelectedCase: currentSelectedCase,
-    composeTabId: tabId,
-  });
-
-  // Feedback anzeigen
-  const feedback = document.getElementById("feedback");
-  feedback.textContent = i18nMessage("saveAfterSendFeedback");
-  feedback.style.color = "green";
-
-  return {
-    id: item.id,
-    name: item.name,
-    fileNumber: item.fileNumber,
-    reason: caseMetaData.reason,
-  };
 }
 
 // Funktion: Zeigt Top-N Vorschläge im UI an
-async function displaySuggestions(matches, loginData, tabId) {
+// Gibt false zurück, wenn isStale() während des Ladens true wurde (neuere Erkennung läuft)
+async function displaySuggestions(matches, loginData, isStale = () => false) {
   const suggestionsContainer = document.getElementById("suggestionsContainer");
   const suggestionsList = document.getElementById("suggestionsList");
 
-  // Clear existing suggestions
-  suggestionsList.replaceChildren();
-
   if (!matches || matches.length === 0) {
+    suggestionsList.replaceChildren();
     suggestionsContainer.style.display = "block";
     const noMatch = document.createElement("div");
     noMatch.className = "suggestionItem noMatch";
     noMatch.textContent = i18nMessage("noSuggestionsFound");
     suggestionsList.appendChild(noMatch);
-    return;
+    return true;
   }
-
-  suggestionsContainer.style.display = "block";
 
   // Lade Metadata für alle Vorschläge parallel
   console.log("Lade Metadata für Top-3 Vorschläge...");
@@ -1968,12 +1651,25 @@ async function displaySuggestions(matches, loginData, tabId) {
   );
 
   const metadataResults = await Promise.all(metadataPromises);
+  if (isStale()) {
+    return false;
+  }
+
+  suggestionsList.replaceChildren();
+  suggestionsContainer.style.display = "block";
+  const selectedCaseId = currentSelectedCase
+    ? String(currentSelectedCase.id)
+    : null;
 
   matches.forEach((match, index) => {
     const item = match.item;
     const metadata = metadataResults[index];
     const div = document.createElement("div");
     div.className = "suggestionItem";
+    div.dataset.caseId = item.id;
+    if (String(item.id) === selectedCaseId) {
+      div.classList.add("selected");
+    }
 
     // Confidence-Badge mit Farbe
     let confidenceClass = "confidence-low";
@@ -1992,6 +1688,9 @@ async function displaySuggestions(matches, loginData, tabId) {
     caseDetails.className = "caseDetails";
     caseDetails.textContent = `${metadata.reason || "?"} - ${metadata.lawyer || "?"}`;
     caseInfo.appendChild(caseDetails);
+    if (isArchivedValue(metadata.archived)) {
+      caseName.appendChild(createArchivedBadge());
+    }
 
     const confidenceBadge = document.createElement("span");
     confidenceBadge.className = `confidenceBadge ${confidenceClass}`;
@@ -2005,6 +1704,8 @@ async function displaySuggestions(matches, loginData, tabId) {
 
     // Click-Handler
     div.addEventListener("click", async function () {
+      // Eine von Hand gewählte Akte wird von der erneuten Erkennung nicht mehr geändert
+      caseChosenManually = true;
       // Entferne vorherige Selektion
       document
         .querySelectorAll(".suggestionItem")
@@ -2013,80 +1714,149 @@ async function displaySuggestions(matches, loginData, tabId) {
       div.classList.add("selected");
 
       // Lade Case (metadata bereits vorhanden)
-      await selectSuggestion(match, loginData, tabId);
+      await selectSuggestion(match, loginData);
     });
 
     suggestionsList.appendChild(div);
   });
+  return true;
+}
 
-  // Auto-select first suggestion if confidence >= 85%
-  if (matches.length > 0 && matches[0].confidence >= 85) {
-    console.log("Auto-selecting top suggestion (confidence >= 85%)");
-    setTimeout(() => {
-      suggestionsList.firstChild.click();
-    }, 100);
+// Erneute Erkennung, wenn sich Empfänger (An/CC) oder Betreff nach dem Öffnen ändern
+let lastDetectionSignature = null;
+let pendingDetectionSignature = null;
+let caseChosenManually = false;
+// Nummer der laufenden Erkennung: Ergebnisse älterer Erkennungen werden verworfen
+let detectionSeq = 0;
+
+async function rerunDetectionIfChanged() {
+  // Eine von Hand gewählte Akte wird nicht überschrieben
+  if (caseChosenManually || lastDetectionSignature === null) {
+    return;
   }
+  const tabId = await getActiveComposeTabId();
+  if (tabId === null) {
+    return;
+  }
+  const signature = getDetectionSignature(
+    await browser.compose.getComposeDetails(tabId),
+  );
+  if (signature === lastDetectionSignature) {
+    pendingDetectionSignature = null;
+    return;
+  }
+  // Erst neu suchen, wenn die Eingabe einen Abgleich lang unverändert ist (nicht bei jedem Tastendruck)
+  if (signature !== pendingDetectionSignature) {
+    pendingDetectionSignature = signature;
+    return;
+  }
+  pendingDetectionSignature = null;
+  console.log("Empfänger oder Betreff geändert, starte Aktenerkennung erneut");
+  await findFileNumberInComposeMessage();
 }
 
 // Funktion zum Auslesen des Betreffs im Compose-Fenster und Suche nach einem Aktenzeichen
 async function findFileNumberInComposeMessage() {
   try {
     // Aktiven Tab im Compose-Fenster ermitteln
-    const tabs = await browser.tabs.query({
-      active: true,
-      currentWindow: true,
-    });
+    const tabs = await queryComposeTabs();
     if (tabs.length === 0) {
       console.log("Kein aktiver Tab gefunden.");
       return null;
     }
 
     const tabId = tabs[0].id;
+    const detectionId = ++detectionSeq;
     console.log("Aktive Tab-ID:", tabId);
 
     // Compose-Details aus dem aktiven Tab abrufen
     const composeDetails = await browser.compose.getComposeDetails(tabId);
     console.log("Compose-Details:", composeDetails);
+    if (detectionId !== detectionSeq) return null;
+    const signature = getDetectionSignature(composeDetails);
+    lastDetectionSignature = signature;
 
-    // Wenn kein Betreff vorhanden ist, frühzeitig beenden
-    if (!composeDetails.subject || composeDetails.subject.trim() === "") {
-      console.log("Nachricht hat keinen Betreff.");
-      return null;
-    }
-
-    // In Betreff nach Aktenzeichen suchen
-    const subject = composeDetails.subject;
+    // Betreff kann bei neuen Nachrichten noch leer sein, dann zählen Text und Empfänger
+    const subject = (composeDetails.subject || "").trim();
     console.log("Betreff der Nachricht:", subject);
 
-    // Gespeicherte Cases aus dem lokalen Storage holen
-    let storedData = await browser.storage.local.get("cases");
     let loginData = await browser.storage.local.get([
       "username",
       "password",
       "serverAddress",
     ]);
 
-    // Die gespeicherten Cases in einem Array
-    let casesArray = storedData.cases;
+    // Text inkl. Zitat (beim Antworten steht das Aktenzeichen oft nur dort)
+    const bodyText = (
+      composeDetails.plainTextBody ||
+      new DOMParser().parseFromString(composeDetails.body || "", "text/html")
+        .body.textContent ||
+      ""
+    ).substring(0, 5000);
 
-    // Wenn keine Cases vorhanden sind, beenden
-    if (!casesArray || casesArray.length === 0) {
-      console.log("Keine Cases im Storage gefunden.");
+    // Gleiche Erkennung wie im Posteingangs-Popup, statt Absender zählen hier An und CC
+    const recipientEmails = [
+      ...getRecipientLists(composeDetails).to,
+      ...getRecipientLists(composeDetails).cc,
+    ].map(getRecipientEmail);
+    const topMatches = await collectCaseSuggestions(
+      {
+        subject,
+        texts: [bodyText],
+        contactEmails: recipientEmails,
+        contactLocation: "Empfänger",
+      },
+      loginData,
+    );
+
+    // Eine neuere Erkennung ist schon unterwegs
+    const isStale = () => detectionId !== detectionSeq;
+    if (isStale()) {
       return null;
     }
 
-    // Verwende neue Matching-Funktion für Top 3 Vorschläge
-    const localMatches = findBestMatchesInSubject(
-      subject,
-      casesArray,
-      composeDetails,
-      3,
-    );
-    const serverMatches = await findServerMatchesInSubject(subject, loginData);
-    const topMatches = mergeCaseMatches(localMatches, serverMatches, 3);
-
     // Zeige Vorschläge im UI
-    await displaySuggestions(topMatches, loginData, tabId);
+    if (!(await displaySuggestions(topMatches, loginData, isStale))) {
+      return null;
+    }
+
+    // Eine zwischenzeitlich von Hand gewählte Akte bleibt, auch wenn diese Erkennung erst danach fertig wird
+    if (!caseChosenManually) {
+      const autoMatch = getUniqueAutoSelectMatch(topMatches);
+      if (autoMatch && String(autoMatch.item.id) === String(currentSelectedCase?.id)) {
+        // Bereits gewählt: nicht neu laden, sonst ginge die Ordnerauswahl in der Anzeige verloren
+        if (selectedCaseSignature !== signature) {
+          selectedCaseSignature = signature;
+          await updateSaveAfterSendStateForComposeTab();
+        }
+      } else if (autoMatch) {
+        console.log("Automatische Auswahl des eindeutigen Treffers:", autoMatch);
+        document
+          .querySelectorAll(".suggestionItem")
+          .forEach((el) =>
+            el.classList.toggle(
+              "selected",
+              el.dataset.caseId === String(autoMatch.item.id),
+            ),
+          );
+        await selectSuggestion(autoMatch, loginData, signature);
+      } else if (currentSelectedCase) {
+        console.log(
+          "Kein eindeutiger Treffer mehr, automatische Aktenzuordnung wird aufgehoben",
+        );
+        try {
+          await clearAutoSelectedCase(tabId);
+        } catch (error) {
+          console.error("Fehler beim Aufheben der Aktenzuordnung:", error);
+          const feedback = document.getElementById("feedback");
+          feedback.textContent = i18nMessage("errorPrefix", [error.message]);
+          feedback.style.color = "red";
+        }
+      } else {
+        // Eine noch laufende automatische Auswahl aus einer früheren Erkennung verwerfen
+        caseSelectionSeq++;
+      }
+    }
 
     // Gib Top-Match zurück (für Kompatibilität)
     if (topMatches.length > 0) {
@@ -2100,81 +1870,6 @@ async function findFileNumberInComposeMessage() {
     console.log("Keine Übereinstimmung gefunden");
     return null;
 
-    // LEGACY CODE entfernt - wird nicht mehr verwendet
-    /*
-
-        if (matchResult) {
-            const item = matchResult.item;
-
-            console.log("Aktenzeichen im Betreff gefunden:", item.fileNumber);
-            console.log("Match Score:", matchResult.score);
-            console.log("Match Methode:", matchResult.method);
-
-            // Case-Informationen speichern
-            currentSelectedCase = {
-                id: item.id,
-                name: item.name,
-                fileNumber: item.fileNumber
-            };
-
-            console.log("Matching ID:", item.id);
-            console.log("Matching Name:", item.name);
-
-            // Weitere Metadaten und Ordner des Cases laden
-            const caseMetaData = await getCaseMetaData(item.id, loginData.username, loginData.password, loginData.serverAddress);
-            console.log("caseMetaData:", caseMetaData);
-
-            // Aktualisiere den currentSelectedCase mit dem reason
-            currentSelectedCase.reason = caseMetaData.reason;
-
-            // Ordner des Cases laden
-            caseFolders = await getCaseFolders(item.id, loginData.username, loginData.password, loginData.serverAddress);
-            displayTreeStructure(caseFolders);
-
-            // UI-Elemente aktualisieren
-            const customizableLabel = document.getElementById("customizableLabel");
-            const labelText = `${item.fileNumber}: ${item.name}${caseMetaData.reason ? ` - ${caseMetaData.reason}` : ''}`;
-            customizableLabel.textContent = labelText;
-
-            // Betreff aktualisieren, aber nur wenn die Aktenzeichen-Nummer nicht bereits im Betreff enthalten ist
-            // (Wir haben bereits oben geprüft, dass die Nummer im Betreff ist, daher aktualisieren wir hier nicht)
-
-            // Beteiligte anzeigen
-            displayParties(item.id);
-
-            // Automatisch Speichern nach Senden aktivieren
-            browser.storage.local.get(["username", "password", "serverAddress"]).then(result => {
-                browser.runtime.sendMessage({
-                    type: "saveToCaseAfterSend",
-                    source: "popup_compose",
-                    caseId: currentSelectedCase.id,
-                    content: currentSelectedCase.fileNumber,
-                    selectedCaseFolderID: selectedCaseFolderID,
-                    selectedTags: getSelectedTagsForCompose(),
-                    username: result.username,
-                    password: result.password,
-                    serverAddress: result.serverAddress,
-                    currentSelectedCase: currentSelectedCase
-                });
-
-                // Feedback anzeigen
-                const feedback = document.getElementById("feedback");
-                feedback.textContent = i18nMessage("saveAfterSendFeedback");
-                feedback.style.color = "green";
-            });
-
-            return {
-                id: item.id,
-                name: item.name,
-                fileNumber: item.fileNumber,
-                reason: caseMetaData.reason
-            };
-        }
-
-        // Wenn kein Aktenzeichen gefunden wurde
-        console.log("Kein Aktenzeichen im Betreff gefunden");
-        return null;
-        */
   } catch (error) {
     console.error("Fehler bei der Suche nach Aktenzeichen:", error);
     return null;

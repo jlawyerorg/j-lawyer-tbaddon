@@ -16,123 +16,16 @@ You should have received a copy of the GNU Affero General Public License
 along with this program.  If not, see <https://www.gnu.org/licenses/>. */
 }
 
-let documentUploadedId = null;
 let documentIdsToTag = [];
-let lastMessageData = null;
-let extensionUsed = false;
-let lastSentMessageId = null;
 let selectedCaseFolderID = null;
-let selectedCaseFolderIDAfterSend = null;
-let currentSelectedCase = null;
 let documentToAddToMessage = null;
-let documentsInSelectedCase = [];
 let IdOfDocumentToAddToMail = null;
-let isMenuClickListenerRegistered = false;
 // Track only compose-related menu item IDs we create, so we can remove them
 // without wiping unrelated menus (like the message_list context entry).
 const composeMenuIds = new Set();
-const pendingAfterSendByTabId = new Map();
-const AFTER_SEND_STORAGE_KEYS = [
-  "caseIdToSaveToAfterSend",
-  "selectedCaseFolderIDAfterSend",
-  "customFilenameToSaveAfterSend",
-  "composeTabIdToSaveAfterSend",
-  "selectedTagsAfterSend",
-];
-
-function getComposeTabKey(tabId) {
-  return tabId === undefined || tabId === null ? "legacy" : String(tabId);
-}
-
-async function clearAfterSendState(tabId) {
-  if (arguments.length === 0) {
-    pendingAfterSendByTabId.clear();
-  } else {
-    pendingAfterSendByTabId.delete(getComposeTabKey(tabId));
-  }
-
-  extensionUsed = pendingAfterSendByTabId.size > 0;
-  lastMessageData = null;
-  lastSentMessageId = null;
-  await browser.storage.local.remove(AFTER_SEND_STORAGE_KEYS);
-}
-
-function isStoredAfterSendStateForComposeTab(storedPendingSave, composeTabKey) {
-  if (!storedPendingSave?.caseIdToSaveToAfterSend) {
-    return false;
-  }
-
-  const storedComposeTabKey = storedPendingSave.composeTabIdToSaveAfterSend;
-  if (storedComposeTabKey) {
-    return storedComposeTabKey === composeTabKey;
-  }
-
-  return composeTabKey === "legacy";
-}
-
-function mergeStoredAfterSendState(
-  pendingSave,
-  storedPendingSave,
-  composeTabKey,
-) {
-  if (!pendingSave?.caseIdToSaveToAfterSend) {
-    return pendingSave;
-  }
-
-  if (!isStoredAfterSendStateForComposeTab(storedPendingSave, composeTabKey)) {
-    return pendingSave;
-  }
-
-  if (
-    storedPendingSave?.caseIdToSaveToAfterSend !==
-    pendingSave.caseIdToSaveToAfterSend
-  ) {
-    return pendingSave;
-  }
-
-  const mergedPendingSave = { ...pendingSave };
-
-  for (const key of [
-    "selectedCaseFolderIDAfterSend",
-    "customFilenameToSaveAfterSend",
-    "selectedTagsAfterSend",
-  ]) {
-    if (Object.prototype.hasOwnProperty.call(storedPendingSave, key)) {
-      mergedPendingSave[key] = storedPendingSave[key];
-    }
-  }
-
-  return mergedPendingSave;
-}
-
-async function resolvePendingAfterSendState(composeTabKey) {
-  let pendingSave = pendingAfterSendByTabId.get(composeTabKey);
-  let pendingTabKey = pendingSave ? composeTabKey : null;
-
-  if (!pendingSave && pendingAfterSendByTabId.has("legacy")) {
-    pendingSave = pendingAfterSendByTabId.get("legacy");
-    pendingTabKey = "legacy";
-  }
-
-  const storedPendingSave = await browser.storage.local.get(
-    AFTER_SEND_STORAGE_KEYS,
-  );
-
-  if (!pendingSave?.caseIdToSaveToAfterSend) {
-    if (isStoredAfterSendStateForComposeTab(storedPendingSave, composeTabKey)) {
-      pendingSave = storedPendingSave;
-    }
-  } else {
-    pendingSave = mergeStoredAfterSendState(
-      pendingSave,
-      storedPendingSave,
-      pendingTabKey || composeTabKey,
-    );
-  }
-
-  return { pendingSave, pendingTabKey };
-}
-
+// Tab, für den das Compose-Kontextmenü zuletzt aufgebaut wurde, und Warteschlange der Neuaufbauten
+let menuBuiltForTabId = null;
+let composeMenuBuildChain = Promise.resolve();
 async function createComposeMenuItem(opts) {
   try {
     await browser.menus.create(opts);
@@ -146,7 +39,15 @@ async function createComposeMenuItem(opts) {
 }
 
 // Initial beim Laden der Erweiterung
-createMenuEntries();
+// Remove obsolete single-tab state from older releases.
+browser.storage.local.remove([
+  "documentsInSelectedCase", "composeCaseContexts", "caseIdToSaveToAfterSend",
+  "selectedCaseFolderIDAfterSend", "customFilenameToSaveAfterSend",
+  "composeTabIdToSaveAfterSend", "selectedTagsAfterSend",
+]).catch((error) => console.error("Alter Aktenkontext:", error));
+rebuildComposeMenus(null).catch((error) => {
+  console.error("Fehler beim Aufbau des Kontextmenüs:", error);
+});
 
 // Speichert die ID des offenen Popup-Fensters
 let popupWindowId = null;
@@ -216,6 +117,62 @@ browser.windows.onRemoved.addListener((windowId) => {
   if (windowId === popupWindowId) {
     popupWindowId = null;
     popupSourceTabId = null;
+  }
+});
+
+// Compose Action - öffnet popup_compose.html je Compose-Tab in eigenständigem Fenster
+browser.composeAction.onClicked.addListener(async (tab) => {
+  const key = `composePopup:${tab.id}`;
+  const existingWindowId = (await browser.storage.session.get(key))[key];
+  if (existingWindowId !== undefined) {
+    try {
+      await browser.windows.update(existingWindowId, { focused: true });
+      return;
+    } catch (e) {
+      console.debug("Verfassen-Popup nicht mehr verfügbar:", e);
+      await browser.storage.session.remove(key);
+    }
+  }
+
+  const savedSize = await browser.storage.local.get("composePopupWindowSize");
+  const width = savedSize.composePopupWindowSize?.width || 900;
+  const height = savedSize.composePopupWindowSize?.height || 700;
+
+  // Position wird nicht gespeichert, sondern rechts oben am Verfassen-Fenster ausgerichtet
+  const position = {};
+  try {
+    const composeWindow = await browser.windows.get(tab.windowId);
+    position.left = Math.max(
+      composeWindow.left,
+      composeWindow.left + composeWindow.width - width - 20,
+    );
+    position.top = composeWindow.top + 80;
+  } catch (error) {
+    console.error("Position des Verfassen-Fensters unbekannt:", error);
+  }
+
+  const newWindow = await browser.windows.create({
+    url: browser.runtime.getURL(`popup_compose.html?composeTabId=${tab.id}`),
+    type: "popup",
+    width: width,
+    height: height,
+    ...position,
+  });
+  await browser.storage.session.set({ [key]: newWindow.id });
+});
+
+// Wird das Compose-Fenster geschlossen (z. B. nach dem Senden), schließt auch das zugehörige Popup
+browser.tabs.onRemoved.addListener(async (tabId) => {
+  const key = `composePopup:${tabId}`;
+  const popupId = (await browser.storage.session.get(key))[key];
+  if (popupId === undefined) {
+    return;
+  }
+  await browser.storage.session.remove(key);
+  try {
+    await browser.windows.remove(popupId);
+  } catch (error) {
+    console.debug("Verfassen-Popup bereits geschlossen oder nicht verfügbar:", error);
   }
 });
 
@@ -362,7 +319,6 @@ async function sendEmailToServer(
       }
 
       const data = await response.json();
-      documentUploadedId = data.id;
       console.log("Dokument ID: " + data.id);
 
       // Nur Ordner aktualisieren, wenn ein Ordner ausgewählt wurde
@@ -376,6 +332,7 @@ async function sendEmailToServer(
           password,
           serverAddress,
           selectedCaseFolderID,
+          data.id,
         );
       } else {
         console.log("Kein Ordner ausgewählt, überspringe updateDocumentFolder");
@@ -424,6 +381,7 @@ async function sendEmailToServer(
             result.password,
             result.serverAddress,
             documentTag,
+            data.id,
           );
           await logActivity(
             "sendEmailToServer",
@@ -575,7 +533,6 @@ async function sendOnlyMessageToServer(
       }
 
       const data = await response.json();
-      documentUploadedId = data.id;
       console.log("Dokument ID: " + data.id);
 
       // Nur Ordner aktualisieren, wenn ein Ordner ausgewählt wurde
@@ -589,6 +546,7 @@ async function sendOnlyMessageToServer(
           password,
           serverAddress,
           selectedCaseFolderID,
+          data.id,
         );
       } else {
         console.log("Kein Ordner ausgewählt, überspringe updateDocumentFolder");
@@ -642,6 +600,7 @@ async function sendOnlyMessageToServer(
             result.password,
             result.serverAddress,
             documentTag,
+            data.id,
           );
           await logActivity(
             "sendOnlyMessageToServer",
@@ -675,13 +634,21 @@ async function sendOnlyMessageToServer(
   logActivity("sendOnlyMessageToServer", { caseId, fileName });
 }
 
+// Liefert { uploaded, failed, error, skippedReason }; mit options.notify === false
+// bleiben Rückmeldungen ans Popup aus (der Aufrufer meldet dann selbst das Gesamtergebnis)
 async function sendAttachmentsToServer(
   caseId,
   username,
   password,
   serverAddress,
   messageId = null,
+  options = {},
 ) {
+  const notifyPopup = (popupMessage) => {
+    if (options.notify !== false) {
+      browser.runtime.sendMessage(popupMessage);
+    }
+  };
   console.log("Case ID: " + caseId);
   const url = serverAddress + "/j-lawyer-io/rest/v1/cases/document/create";
 
@@ -698,14 +665,40 @@ async function sendAttachmentsToServer(
   let attachments = await browser.messages.listAttachments(messageData.id);
   console.log("Attachments gefunden:", attachments.length);
 
+  // In den Einstellungen ausgeschlossene Anhänge überspringen
+  const exclusionSettings = await loadAttachmentExclusionSettings();
+  const { included, excluded } = splitExcludedAttachments(
+    attachments,
+    exclusionSettings,
+  );
+  if (excluded.length > 0) {
+    await logActivity("sendAttachmentsToServer", {
+      excludedAttachments: excluded,
+    });
+  }
+  if (attachments.length > 0 && included.length === 0) {
+    const errorMessage = i18nMessage("allAttachmentsExcludedFeedback");
+    notifyPopup({ type: "error", content: errorMessage });
+    return {
+      uploaded: 0,
+      failed: [],
+      error: errorMessage,
+      skippedReason: "allExcluded",
+    };
+  }
+  attachments = included;
+
   // Überprüfen, ob Attachments vorhanden sind
   if (attachments.length === 0) {
     console.log("Keine Attachments in der Nachricht vorhanden.");
-    browser.runtime.sendMessage({
-      type: "error",
-      content: "Keine Attachments in der Nachricht vorhanden.",
-    });
-    return;
+    const errorMessage = "Keine Attachments in der Nachricht vorhanden.";
+    notifyPopup({ type: "error", content: errorMessage });
+    return {
+      uploaded: 0,
+      failed: [],
+      error: errorMessage,
+      skippedReason: "noAttachments",
+    };
   }
 
   const selectedTagsResult = await browser.storage.local.get("selectedTags");
@@ -731,11 +724,14 @@ async function sendAttachmentsToServer(
     console.log("Empfangene Dateinamen:", fileNamesArray.length, "Dateien");
   } catch (error) {
     console.error("Fehler beim Abrufen der Dateinamen:", error);
-    browser.runtime.sendMessage({
-      type: "error",
-      content: "Fehler beim Abrufen der vorhandenen Dateien",
-    });
-    return;
+    const errorMessage = "Fehler beim Abrufen der vorhandenen Dateien";
+    notifyPopup({ type: "error", content: errorMessage });
+    return {
+      uploaded: 0,
+      failed: [],
+      error: errorMessage,
+      skippedReason: null,
+    };
   }
 
   // Tracking für Verarbeitung
@@ -850,12 +846,12 @@ async function sendAttachmentsToServer(
   if (errors.length > 0) {
     console.error("Fehler bei folgenden Attachments:", errors);
     const errorMessage = `${errors.length} von ${attachments.length} Attachments konnten nicht hochgeladen werden: ${errors.map((e) => e.fileName).join(", ")}`;
-    browser.runtime.sendMessage({ type: "error", content: errorMessage });
+    notifyPopup({ type: "error", content: errorMessage });
   }
 
   // Nur Success-Message senden wenn mindestens ein Attachment erfolgreich war
   if (processedFiles.length > 0) {
-    browser.runtime.sendMessage({
+    notifyPopup({
       type: "success",
       content: `${processedFiles.length} Attachment(s) erfolgreich hochgeladen`,
     });
@@ -872,13 +868,16 @@ async function sendAttachmentsToServer(
 
   // Zusätzlich alle MIME-Parts durchsuchen (für inline Attachments)
   // Übergebe bereits verarbeitete Dateien um Duplikate zu vermeiden
-  await sendAllMimePartsToServer(
+  const mimePartResult = await sendAllMimePartsToServer(
     caseId,
     username,
     password,
     serverAddress,
     processedFiles,
     selectedTagsSnapshot,
+    messageData.id,
+    exclusionSettings,
+    options,
   );
 
   await browser.storage.local.remove("selectedTags");
@@ -891,6 +890,13 @@ async function sendAttachmentsToServer(
     successCount: processedFiles.length,
     errorCount: errors.length,
   });
+
+  return {
+    uploaded: processedFiles.length + mimePartResult.uploaded,
+    failed: [...errors, ...mimePartResult.failed],
+    error: mimePartResult.error,
+    skippedReason: null,
+  };
 }
 
 async function sendEmailToServerAfterSend(
@@ -907,10 +913,10 @@ async function sendEmailToServerAfterSend(
   console.log(
     "selectedCaseFolderIDAfterSend: " + selectedCaseFolderIDAfterSend,
   );
-  selectedCaseFolderID = selectedCaseFolderIDAfterSend;
+  const selectedCaseFolderID = selectedCaseFolderIDAfterSend;
 
   const url = serverAddress + "/j-lawyer-io/rest/v1/cases/document/create";
-  const messageToSave = sentMessage || lastMessageData?.messages?.[0];
+  const messageToSave = sentMessage;
 
   if (!messageToSave) {
     throw new Error("Keine gesendete Nachricht zum Speichern gefunden.");
@@ -920,7 +926,6 @@ async function sendEmailToServerAfterSend(
     decrypt: true,
   });
 
-  addTagToMessage(messageToSave, "veraktet", "#000080");
 
   // Der Inhalt der Message wird zu Base64 codiert
   const emailContentBase64 = await messageToBase64(rawMessage);
@@ -984,7 +989,6 @@ async function sendEmailToServerAfterSend(
     }
 
     const data = await response.json();
-    documentUploadedId = data.id;
     console.log("Dokument ID: " + data.id);
 
     // Nur Ordner aktualisieren, wenn ein Ordner ausgewählt wurde
@@ -993,21 +997,22 @@ async function sendEmailToServerAfterSend(
       selectedCaseFolderID !== null &&
       selectedCaseFolderID !== "null"
     ) {
-      updateDocumentFolder(
+      await updateDocumentFolder(
         username,
         password,
         serverAddress,
         selectedCaseFolderID,
+        data.id,
       );
     } else {
       console.log("Kein Ordner ausgewählt, überspringe updateDocumentFolder");
     }
 
-    console.log("E-Mail wurde erfolgreich gespeichert");
+    await addTagToMessage(messageToSave, "veraktet", "#000080");
 
     if (selectedTagsAfterSend.length > 0) {
       for (let documentTag of selectedTagsAfterSend) {
-        await setDocumentTag(username, password, serverAddress, documentTag);
+        await setDocumentTag(username, password, serverAddress, documentTag, data.id);
       }
     } else {
       console.log("Keine Tags ausgewählt");
@@ -1096,7 +1101,10 @@ async function getFilesInCaseToDownload(
 
   try {
     const headers = new Headers();
-    const loginBase64Encoded = btoa(`${username}:${password}`);
+    // Zugangsdaten als UTF-8 kodieren (wie bei allen anderen Anfragen), sonst 401 bei Umlauten o. Ä.
+    const loginBase64Encoded = btoa(
+      unescape(encodeURIComponent(username + ":" + password)),
+    );
     headers.append("Authorization", "Basic " + loginBase64Encoded);
     headers.append("Content-Type", "application/json");
 
@@ -1230,7 +1238,7 @@ async function buildDocumentUploadError(response, fileName) {
   return new Error(details.join(" | "));
 }
 
-async function setDocumentTag(username, password, serverAddress, documentTag) {
+async function setDocumentTag(username, password, serverAddress, documentTag, id) {
   const headers = new Headers();
   const loginBase64Encoded = btoa(
     unescape(encodeURIComponent(username + ":" + password)),
@@ -1238,8 +1246,6 @@ async function setDocumentTag(username, password, serverAddress, documentTag) {
   headers.append("Authorization", "Basic " + loginBase64Encoded);
   // headers.append('Authorization', 'Basic ' + btoa('' + username + ':' + password + ''));
   headers.append("Content-Type", "application/json");
-
-  const id = documentUploadedId;
 
   const url =
     serverAddress + "/j-lawyer-io/rest/v5/cases/documents/" + id + "/tags";
@@ -1442,6 +1448,7 @@ async function updateDocumentFolder(
   password,
   serverAddress,
   selectedCaseFolderID,
+  documentId,
 ) {
   const headers = new Headers();
   const loginBase64Encoded = btoa(
@@ -1455,7 +1462,7 @@ async function updateDocumentFolder(
 
   // den Payload erstellen
   const payload = {
-    id: documentUploadedId,
+    id: documentId,
     folderId: selectedCaseFolderID,
   };
 
@@ -1907,215 +1914,159 @@ browser.runtime.onMessage.addListener((message) => {
     return;
   }
 
-  if (
-    message.type === "saveToCaseAfterSend" &&
-    message.source === "popup_compose"
-  ) {
-    const composeTabKey = getComposeTabKey(message.composeTabId);
-    const existingPendingSave = pendingAfterSendByTabId.get(composeTabKey);
-    extensionUsed = true; // Nachricht soll nur gespeichert werden, wenn Extension genutzt
-
-    console.log("Aktenzeichen: " + message.content);
-
-    selectedCaseFolderID = message.selectedCaseFolderID;
-    const messageCaseId = getCaseIdFromMessage(message);
-    const existingPendingSaveForSameCase =
-      existingPendingSave?.caseIdToSaveToAfterSend === messageCaseId
-        ? existingPendingSave
-        : null;
-    currentSelectedCase = message.currentSelectedCase || null;
-    if (currentSelectedCase && messageCaseId) {
-      currentSelectedCase.id = messageCaseId;
-    }
-
-    if (messageCaseId) {
-      const initialPendingSave = {
-        caseIdToSaveToAfterSend: messageCaseId,
-        selectedCaseFolderIDAfterSend: message.selectedCaseFolderID,
-        customFilenameToSaveAfterSend: Object.prototype.hasOwnProperty.call(
-          message,
-          "customFilename",
-        )
-          ? message.customFilename || null
-          : existingPendingSaveForSameCase?.customFilenameToSaveAfterSend ||
-            null,
-        composeTabIdToSaveAfterSend: composeTabKey,
-        selectedTagsAfterSend: Array.isArray(message.selectedTags)
-          ? message.selectedTags
-          : existingPendingSaveForSameCase?.selectedTagsAfterSend || [],
-      };
-      pendingAfterSendByTabId.set(composeTabKey, initialPendingSave);
-      browser.storage.local.set(initialPendingSave).catch((error) => {
-        console.error("Fehler beim Speichern des Pending-Zustands:", error);
-      });
-    }
-
-    (async () => {
-      let loginData;
+  if (message.source !== "popup_compose") return;
+  const tabId = message.composeTabId;
+  if (message.type === "getComposeCaseState") {
+    return getComposeCaseContext(tabId).then((context) => {
+      if (!context) return { state: null };
+      const { caseData, chosenManually, selectedCaseFolderID, selectedTags, signature } = context;
+      return { state: { caseData, chosenManually, selectedCaseFolderID, selectedTags, signature } };
+    });
+  }
+  if (message.type === "clearSaveToCaseAfterSend") {
+    return (async () => {
+      await removeComposeCaseContext(tabId);
+      if (menuBuiltForTabId === tabId) await rebuildComposeMenus(tabId);
+      return { ok: true };
+    })();
+  }
+  if (message.type === "saveToCaseAfterSend") {
+    return (async () => {
+      const caseId = getCaseIdFromMessage(message);
       try {
-        loginData = await browser.storage.local.get([
-          "username",
-          "password",
-          "serverAddress",
-        ]);
-
-        // Aktualisieren oder Erstellen der caseIdToSaveToAfterSend im Storage
-        const caseIdToSaveToAfterSend = getCaseIdFromMessage(message);
-
-        if (!caseIdToSaveToAfterSend) {
-          throw new Error(
-            "Keine Akten-ID für das Speichern nach Versand übergeben.",
-          );
-        }
-
-        const pendingSave = {
-          caseIdToSaveToAfterSend: caseIdToSaveToAfterSend,
-          selectedCaseFolderIDAfterSend: message.selectedCaseFolderID,
-          customFilenameToSaveAfterSend: Object.prototype.hasOwnProperty.call(
-            message,
-            "customFilename",
-          )
-            ? message.customFilename || null
-            : existingPendingSaveForSameCase?.customFilenameToSaveAfterSend ||
-              null,
-          composeTabIdToSaveAfterSend: composeTabKey,
-          selectedTagsAfterSend: Array.isArray(message.selectedTags)
-            ? message.selectedTags
-            : existingPendingSaveForSameCase?.selectedTagsAfterSend || [],
-        };
-
-        pendingAfterSendByTabId.set(composeTabKey, pendingSave);
-        extensionUsed = true;
-
-        await browser.storage.local.set(pendingSave);
-        console.log(
-          "caseIdToSaveToAfterSend gesetzt auf: ",
-          caseIdToSaveToAfterSend,
-        );
-        console.log(
-          "selectedCaseFolderIDAfterSend gesetzt auf: ",
-          message.selectedCaseFolderID,
-        );
-        console.log(
-          "customFilenameToSaveAfterSend gesetzt auf: ",
-          message.customFilename,
-        );
-
-        try {
-          const documents = await getFilesInCaseToDownload(
-            caseIdToSaveToAfterSend,
-            loginData.username,
-            loginData.password,
-            loginData.serverAddress,
-          );
-          console.log("Empfangene Dateinamen für den neuen Fall:", documents);
-
-          // Speichern der Dokumente und Aktualisieren des Menüs
-          await browser.storage.local.set({ documentsInSelectedCase: documents });
-          createMenuEntries(); // Menü mit den neuen Dokumenten aktualisieren
-        } catch (error) {
-          console.error(
-            "Fehler beim Laden der Dokumente für den ausgewählten Fall:",
-            error,
-          );
-        }
+        await saveComposeCase(message, caseId);
       } catch (error) {
         console.error("Fehler beim Vorbereiten des Speicherns:", error);
-        await clearAfterSendState(message.composeTabId);
+        return { ok: false, error: error.message };
       }
-    })(); // Sofortige Ausführung der async-Funktion
+      browser.storage.local.get(["username", "password", "serverAddress"])
+        .then((login) => loadComposeCaseDocuments(tabId, caseId, login))
+        .catch((error) => console.error("Dokumente konnten nicht geladen werden:", error));
+      return { ok: true };
+    })();
   }
 });
 
-// Das Speichern von Nachrichten, die gesendet wurden
-messenger.compose.onAfterSend.addListener(async (tab, sendInfo) => {
-  const composeTabId = tab?.id;
-  const composeTabKey = getComposeTabKey(composeTabId);
-  const { pendingSave, pendingTabKey } =
-    await resolvePendingAfterSendState(composeTabKey);
-
-  if (!pendingSave?.caseIdToSaveToAfterSend) {
-    console.log("jLawyer-Extension wurde nicht genutzt");
-    return;
-  }
-
+browser.compose.onBeforeSend.addListener(async (tab, details) => {
   try {
-    console.log("Nachricht SendInfo:", sendInfo);
-    console.log("Nachricht wurde gesendet");
+    if (await prepareComposeSend(tab.id, details)) return {};
+  } catch (error) {
+    console.error("Fehler bei der Prüfung der Aktenzuordnung:", error);
+  }
+  // The automatic match no longer describes this message. Leave the draft
+  // open so the sender can review the case even if the popup was closed.
+  try {
+    await browser.windows.create({
+      url: browser.runtime.getURL("compose-review.html"),
+      type: "popup", width: 490, height: 260,
+    });
+  } catch (error) {
+    console.error("Hinweis zur Aktenzuordnung:", error);
+  }
+  return { cancel: true };
+});
 
-    lastMessageData = sendInfo;
-
-    // Nachrichten-ID abrufen
-    const sentMessage = sendInfo.messages?.[0];
-    if (!sentMessage) {
-      throw new Error("Keine gesendete Nachricht in sendInfo gefunden.");
-    }
-
-    console.log("Nachrichten-Id:", sentMessage.id);
-    lastSentMessageId = sentMessage.id;
-
-    // speichert E-Mail nach dem Senden in der Akte
-    const loginData = await browser.storage.local.get([
-      "username",
-      "password",
-      "serverAddress",
-    ]);
+messenger.compose.onAfterSend.addListener(async (tab, sendInfo) => {
+  const state = await takeComposeSend(tab.id);
+  const sentMessage = sendInfo?.messages?.[0];
+  if (!state || sendInfo.error || !sentMessage) return;
+  try {
+    const login = await browser.storage.local.get(["username", "password", "serverAddress"]);
     await sendEmailToServerAfterSend(
-      pendingSave.caseIdToSaveToAfterSend,
-      pendingSave.selectedCaseFolderIDAfterSend,
-      loginData.username,
-      loginData.password,
-      loginData.serverAddress,
-      pendingSave.customFilenameToSaveAfterSend,
-      sentMessage,
-      Array.isArray(pendingSave.selectedTagsAfterSend)
-        ? pendingSave.selectedTagsAfterSend
-        : [],
+      state.caseData.id, state.selectedCaseFolderID,
+      login.username, login.password, login.serverAddress,
+      state.customFilename, sentMessage, state.selectedTags,
     );
   } catch (error) {
     console.error("Fehler beim Speichern nach Versand:", error);
   } finally {
-    if (pendingTabKey && pendingTabKey !== composeTabKey) {
-      pendingAfterSendByTabId.delete(pendingTabKey);
-    }
-    await clearAfterSendState(composeTabId);
-    console.log("Speicherzustand nach Versand wurde zurückgesetzt");
+    await removeComposeCaseContext(tab.id);
   }
 });
 
 browser.tabs.onRemoved.addListener((tabId) => {
-  if (pendingAfterSendByTabId.has(getComposeTabKey(tabId))) {
-    setTimeout(() => {
-      if (pendingAfterSendByTabId.has(getComposeTabKey(tabId))) {
-        clearAfterSendState(tabId).catch((error) => {
-          console.error("Fehler beim Zurücksetzen des Speicherzustands:", error);
-        });
-      }
-    }, 30000);
-  }
+  if (menuBuiltForTabId === tabId) menuBuiltForTabId = null;
+  removeComposeCaseContext(tabId).catch((error) => {
+    console.error("Fehler beim Entfernen des Aktenkontexts:", error);
+  });
 });
 
-async function createMenuEntries() {
-  try {
-    // Entferne nur die von uns erzeugten Compose-Menüeinträge gezielt
-    if (composeMenuIds.size > 0) {
-      for (const id of Array.from(composeMenuIds)) {
-        try {
-          await browser.menus.remove(id);
-        } catch (e) {
-          /* ignore */
-        }
-      }
-      composeMenuIds.clear();
-    }
+// Lädt Dokumente und Ordner der Akte eines Verfassen-Tabs für das Kontextmenü
+async function loadComposeCaseDocuments(tabId, caseId, loginData) {
+  const [documents, folderData] = await Promise.all([
+    getFilesInCaseToDownload(
+      caseId,
+      loginData.username,
+      loginData.password,
+      loginData.serverAddress,
+    ),
+    getCaseFolders(
+      caseId,
+      loginData.username,
+      loginData.password,
+      loginData.serverAddress,
+    ).catch((error) => {
+      console.error("Fehler beim Laden der Ordnerstruktur:", error);
+      return null;
+    }),
+  ]);
+  console.log("Empfangene Dateinamen für den neuen Fall:", documents);
+  await updateComposeCaseContextForCase(tabId, caseId, {
+    documents,
+    folders: folderData ? buildFolderTree(folderData) : null,
+  });
+  if (menuBuiltForTabId === tabId) {
+    await rebuildComposeMenus(tabId);
+  }
+}
 
-    // Templates und Dokumente aus dem Storage holen
-    const data = await browser.storage.local.get([
-      "emailTemplates",
-      "documentsInSelectedCase",
-    ]);
+// Das Kontextmenü der Verfassen-Schaltfläche gilt für alle Fenster, es wird daher beim Öffnen
+// für den jeweiligen Tab neu aufgebaut (menus.onShown) und die Aufrufe laufen nacheinander
+function rebuildComposeMenus(tabId) {
+  const run = composeMenuBuildChain.then(() => createMenuEntries(tabId));
+  composeMenuBuildChain = run.catch(() => {});
+  return run;
+}
+
+browser.menus.onShown.addListener((info, tab) => {
+  if (!info.contexts?.includes("compose_action") || !tab) {
+    return;
+  }
+  rebuildComposeMenus(tab.id).catch((error) => {
+    console.error("Fehler beim Aufbau des Kontextmenüs:", error);
+  });
+});
+
+async function createMenuEntries(tabId) {
+  try {
+    // Entferne nur die von uns erzeugten Compose-Menüeinträge gezielt; die IDs liegen auch im
+    // Storage, weil Menüeinträge ein Beenden des Hintergrundskripts überdauern, die Variable nicht
+    const { composeMenuIdsCreated } = await browser.storage.local.get(
+      "composeMenuIdsCreated",
+    );
+    for (const id of composeMenuIdsCreated || []) {
+      composeMenuIds.add(id);
+    }
+    for (const id of Array.from(composeMenuIds)) {
+      try {
+        await browser.menus.remove(id);
+      } catch (e) {
+        // Eintrag existiert nicht mehr (z. B. Unterpunkt, der mit seinem Elternmenü entfernt wurde)
+        console.debug("Menüeintrag nicht entfernt:", id, e);
+      }
+    }
+    composeMenuIds.clear();
+
+    // Templates aus dem Storage, Dokumente und Ordner aus dem Aktenkontext des Tabs
+    const data = await browser.storage.local.get("emailTemplates");
     const emailTemplates = data.emailTemplates || [];
-    const documentsInSelectedCase = data.documentsInSelectedCase || [];
+    const caseContext =
+      tabId === null || tabId === undefined
+        ? null
+        : await getComposeCaseContext(tabId);
+    const documentsInSelectedCase = [...(caseContext?.documents || [])];
+    const folders = caseContext?.folders || null;
+    menuBuiltForTabId = tabId ?? null;
 
     // Menüeinträge für Vorlagen erstellen, falls vorhanden
     if (emailTemplates.length > 0) {
@@ -2154,26 +2105,6 @@ async function createMenuEntries() {
 
     // Dokumente nach Name sortieren (umgekehrt)
     documentsInSelectedCase.sort((a, b) => b.name.localeCompare(a.name));
-
-    // Ordnerstruktur holen
-    let folders = [];
-    try {
-      const { username, password, serverAddress } =
-        await browser.storage.local.get([
-          "username",
-          "password",
-          "serverAddress",
-        ]);
-      const folderData = await getCaseFolders(
-        currentSelectedCase?.id,
-        username,
-        password,
-        serverAddress,
-      );
-      folders = folderData ? buildFolderTree(folderData) : [];
-    } catch (e) {
-      console.log("Fehler beim Laden der Ordnerstruktur:", e);
-    }
 
     // Dokumente nach Ordner gruppieren
     const docsByFolder = {};
@@ -2308,118 +2239,145 @@ async function createMenuEntries() {
       console.log("Keine Dokumente in documentsInSelectedCase gefunden.");
     }
 
-    // Click-Handler nur einmal hinzufügen
-    if (!isMenuClickListenerRegistered) {
-      browser.menus.onClicked.addListener(async (info, tab) => {
-        try {
-          if (
-            info.menuItemId === "vorlagen-menu" ||
-            info.menuItemId === "dokumente-menu"
-          ) {
-            return;
-          }
-
-          // Templates und Dokumente neu laden, um sicherzugehen, dass wir die aktuellen Daten haben
-          const currentData = await browser.storage.local.get([
-            "emailTemplates",
-            "documentsInSelectedCase",
-          ]);
-          const currentTemplates = currentData.emailTemplates || [];
-          const currentDocuments = currentData.documentsInSelectedCase || [];
-
-          const clickedTemplate = currentTemplates.find(
-            (template) => `vorlage-${template.id}` === info.menuItemId,
-          );
-          const clickedDocument = currentDocuments.find(
-            (document) => `dokument-${document.id}` === info.menuItemId,
-          );
-
-          if (clickedTemplate) {
-            const clickedTemplateNameEncoded = encodeURIComponent(
-              clickedTemplate.name,
-            );
-            try {
-              const result = await browser.storage.local.get([
-                "username",
-                "password",
-                "serverAddress",
-                "selectedTags",
-              ]);
-              if (!currentSelectedCase) {
-                console.log("Keine Akte ausgewählt");
-                return;
-              }
-
-              const content = await getTemplateWithPlaceholders(
-                result.username,
-                result.password,
-                result.serverAddress,
-                clickedTemplateNameEncoded,
-                currentSelectedCase.id,
-              );
-
-              if (content && content.body) {
-                insertTemplate(tab.id, content, content.mimeType);
-              } else {
-                console.error("Vorlage hat keinen gültigen Inhalt.");
-              }
-            } catch (error) {
-              console.error(
-                "Fehler beim Abrufen der Daten oder beim Einfügen der Vorlage: ",
-                error,
-              );
-            }
-          } else if (clickedDocument) {
-            IdOfDocumentToAddToMail = clickedDocument.id;
-            console.log("Dokument-ID gespeichert:", IdOfDocumentToAddToMail);
-            const loginData = await browser.storage.local.get([
-              "username",
-              "password",
-              "serverAddress",
-            ]);
-            let downloadedFile = await getFileByIdToDownload(
-              IdOfDocumentToAddToMail,
-              loginData.username,
-              loginData.password,
-              loginData.serverAddress,
-            );
-            console.log("Downloaded File: ", downloadedFile);
-            const fileData = {
-              base64content: downloadedFile.base64content,
-              fileName: clickedDocument.name,
-            };
-            const tabs = await browser.tabs.query({
-              active: true,
-              currentWindow: true,
-            });
-            if (tabs.length > 0) {
-              const tabId = tabs[0].id;
-              await attachFileToComposeWindow(tabId, fileData);
-              IdOfDocumentToAddToMail = null;
-            }
-          } else {
-            console.log(
-              "Kein passender Menüeintrag gefunden für ID:",
-              info.menuItemId,
-            );
-          }
-        } catch (e) {
-          console.error("Fehler im Menü-Click-Handler:", e);
-        }
-      });
-
-      isMenuClickListenerRegistered = true;
-    }
   } catch (err) {
     console.error("Fehler in createMenuEntries:", err);
   } finally {
     try {
+      await browser.storage.local.set({
+        composeMenuIdsCreated: Array.from(composeMenuIds),
+      });
+    } catch (e) {
+      console.error("Menü-IDs konnten nicht gespeichert werden:", e);
+    }
+    try {
       await browser.menus.refresh();
     } catch (e) {
-      /* ignore */
+      console.error("Menü konnte nicht aktualisiert werden:", e);
     }
   }
 }
+
+// Klick auf Vorlage oder Dokument: Akte und Dokumente des Tabs verwenden, in dem das Menü geöffnet wurde
+browser.menus.onClicked.addListener(async (info, tab) => {
+  try {
+    if (
+      info.menuItemId === "vorlagen-menu" ||
+      info.menuItemId === "dokumente-menu"
+    ) {
+      return;
+    }
+    const menuItemId = String(info.menuItemId);
+    if (
+      !menuItemId.startsWith("vorlage-") &&
+      !menuItemId.startsWith("dokument-")
+    ) {
+      return;
+    }
+    if (!tab) {
+      console.error("Kein Verfassen-Tab für den Menüeintrag:", menuItemId);
+      return;
+    }
+
+    const { emailTemplates } = await browser.storage.local.get("emailTemplates");
+    const caseContext = await getComposeCaseContext(tab.id);
+    const clickedTemplate = (emailTemplates || []).find(
+      (template) => `vorlage-${template.id}` === menuItemId,
+    );
+    const clickedDocument = (caseContext?.documents || []).find(
+      (document) => `dokument-${document.id}` === menuItemId,
+    );
+    const loginData = await browser.storage.local.get([
+      "username",
+      "password",
+      "serverAddress",
+    ]);
+
+    if (clickedTemplate) {
+      if (!caseContext?.caseData?.id) {
+        console.log("Keine Akte für diesen Verfassen-Tab ausgewählt");
+        return;
+      }
+      const content = await getTemplateWithPlaceholders(
+        loginData.username,
+        loginData.password,
+        loginData.serverAddress,
+        encodeURIComponent(clickedTemplate.name),
+        caseContext.caseData.id,
+      );
+      if (content && content.body) {
+        // Empfänger-Platzhalter (z. B. {{MANDANT_EMAIL}}) ersetzt der Server nicht, daher hier auflösen
+        let templateRecipients = null;
+        const warnings = [];
+        try {
+          templateRecipients = await resolveTemplateRecipients(
+            content,
+            caseContext.caseData.id,
+            loginData,
+          );
+          if (templateRecipients.unresolved.length > 0) {
+            warnings.push(
+              i18nMessage("templateRecipientsUnresolvedFeedback", [
+                templateRecipients.unresolved.join(", "),
+              ]),
+            );
+          }
+        } catch (error) {
+          console.error("Empfänger der Vorlage konnten nicht ermittelt werden:", error);
+          warnings.push(
+            i18nMessage("templateRecipientsErrorFeedback", [error.message]),
+          );
+        }
+        if (warnings.length || RECIPIENT_FIELDS.some((field) => templateRecipients[field].length)) {
+          const key = `templateReview:${crypto.randomUUID()}`;
+          const details = await browser.compose.getComposeDetails(tab.id);
+          const existing = getRecipientLists(details);
+          const review = {
+            tabId: tab.id, caseId: caseContext.caseData.id, content,
+            existing, subject: details.subject, warnings,
+            recipients: mergeTemplateRecipients(existing, templateRecipients || {}),
+          };
+          await browser.storage.session.set({ [key]: review });
+          try {
+            await browser.windows.create({
+              url: browser.runtime.getURL(`compose-review.html?key=${encodeURIComponent(key)}`),
+              type: "popup", width: 540, height: 440,
+            });
+          } catch (error) {
+            await browser.storage.session.remove(key);
+            throw error;
+          }
+          return;
+        }
+        const latest = await getComposeCaseContext(tab.id);
+        if (latest?.caseData.id === caseContext.caseData.id) {
+          await insertTemplate(tab.id, content, content.mimeType);
+        }
+      } else {
+        console.error("Vorlage hat keinen gültigen Inhalt.");
+      }
+    } else if (clickedDocument) {
+      IdOfDocumentToAddToMail = clickedDocument.id;
+      console.log("Dokument-ID gespeichert:", IdOfDocumentToAddToMail);
+      const downloadedFile = await getFileByIdToDownload(
+        IdOfDocumentToAddToMail,
+        loginData.username,
+        loginData.password,
+        loginData.serverAddress,
+      );
+      const latest = await getComposeCaseContext(tab.id);
+      if (latest?.caseData.id !== caseContext.caseData.id) return;
+      await attachFileToComposeWindow(tab.id, {
+        base64content: downloadedFile.base64content,
+        fileName: clickedDocument.name,
+      });
+      IdOfDocumentToAddToMail = null;
+    } else {
+      console.log("Kein passender Menüeintrag gefunden für ID:", menuItemId);
+    }
+  } catch (e) {
+    console.error("Fehler im Menü-Click-Handler:", e);
+  }
+});
 
 // Hilfsfunktion: baue Ordnerbaum aus getCaseFolders-Response
 function buildFolderTree(folderObj) {
@@ -2435,7 +2393,9 @@ function buildFolderTree(folderObj) {
 // Storage-Listener für Änderungen an den Templates
 browser.storage.onChanged.addListener((changes, areaName) => {
   if (areaName === "local" && changes.emailTemplates) {
-    createMenuEntries();
+    rebuildComposeMenus(menuBuiltForTabId).catch((error) => {
+      console.error("Fehler beim Aufbau des Kontextmenüs:", error);
+    });
   }
 });
 
@@ -2472,8 +2432,20 @@ function getTemplateWithPlaceholders(
   });
 }
 
-function insertTemplate(tabId, content, mimetype) {
-  browser.compose
+browser.runtime.onMessage.addListener((message, sender) => {
+  if (message.type !== "confirmTemplate" ||
+      sender.url?.split("?")[0] !== browser.runtime.getURL("compose-review.html")) return;
+  return (async () => {
+    const { tabId, caseId, content } = message.review;
+    const context = await getComposeCaseContext(tabId);
+    if (context?.caseData.id !== caseId) return false;
+    await insertTemplate(tabId, content, content.mimeType, message.review);
+    return true;
+  })();
+});
+
+function insertTemplate(tabId, content, mimetype, review = null) {
+  return browser.compose
     .getComposeDetails(tabId)
     .then((details) => {
       let signature = "";
@@ -2526,13 +2498,18 @@ function insertTemplate(tabId, content, mimetype) {
         }
       }
 
-      return browser.compose.setComposeDetails(tabId, {
+      const updateDetails = {
         subject: content.subject,
         body: newBody,
-      });
-    })
-    .catch((error) => {
-      console.error("Error inserting template:", error);
+      };
+      if (review) {
+        if (details.subject !== review.subject ||
+            JSON.stringify(getRecipientLists(details)) !== JSON.stringify(review.existing)) {
+          throw new Error("Betreff oder Empfänger wurden inzwischen geändert.");
+        }
+        Object.assign(updateDetails, review.recipients);
+      }
+      return browser.compose.setComposeDetails(tabId, updateDetails);
     });
 }
 
@@ -2830,13 +2807,23 @@ async function sendAllMimePartsToServer(
   serverAddress,
   alreadyProcessedFiles = [],
   selectedTagsSnapshot = null,
+  messageId = null,
+  exclusionSettings = null,
+  options = {},
 ) {
+  const notifyPopup = (popupMessage) => {
+    if (options.notify !== false) {
+      browser.runtime.sendMessage(popupMessage);
+    }
+  };
   console.log("Case ID für MIME-Parts: " + caseId);
   console.log("Bereits verarbeitete Dateien:", alreadyProcessedFiles.length);
   const url = serverAddress + "/j-lawyer-io/rest/v1/cases/document/create";
 
-  // Nachrichteninhalt abrufen
-  const messageData = await getDisplayedMessageFromActiveTab();
+  // Verwende übergebene messageId oder hole sie vom aktiven Tab als Fallback
+  const messageData = messageId
+    ? await browser.messages.get(messageId)
+    : await getDisplayedMessageFromActiveTab();
   console.log("Message Id für MIME-Parts: " + messageData.id);
 
   // Vollständige MIME-Struktur abrufen
@@ -2848,11 +2835,9 @@ async function sendAllMimePartsToServer(
     console.log("MIME-Struktur erfolgreich abgerufen");
   } catch (error) {
     console.error("Fehler beim Abrufen der MIME-Struktur:", error);
-    browser.runtime.sendMessage({
-      type: "error",
-      content: "Fehler beim Analysieren der E-Mail-Struktur",
-    });
-    return;
+    const errorMessage = "Fehler beim Analysieren der E-Mail-Struktur";
+    notifyPopup({ type: "error", content: errorMessage });
+    return { uploaded: 0, failed: [], error: errorMessage };
   }
 
   // Datum und Zeit einmal generieren
@@ -2875,11 +2860,9 @@ async function sendAllMimePartsToServer(
     );
   } catch (error) {
     console.error("Fehler beim Abrufen der Dateinamen für MIME-Parts:", error);
-    browser.runtime.sendMessage({
-      type: "error",
-      content: "Fehler beim Abrufen der vorhandenen Dateien",
-    });
-    return;
+    const errorMessage = "Fehler beim Abrufen der vorhandenen Dateien";
+    notifyPopup({ type: "error", content: errorMessage });
+    return { uploaded: 0, failed: [], error: errorMessage };
   }
 
   // Tracking für Verarbeitung
@@ -3192,6 +3175,24 @@ nicht über verfügbare Methoden extrahiert werden konnte.`;
           );
         }
 
+        // In den Einstellungen ausgeschlossene Anhänge überspringen (Größe aus Base64 abgeleitet)
+        if (exclusionSettings) {
+          const exclusionReason = getAttachmentExclusionReason(
+            {
+              name: attachmentName,
+              contentType: part.contentType,
+              size: part.size || Math.floor((emailContentBase64.length * 3) / 4),
+            },
+            exclusionSettings,
+          );
+          if (exclusionReason) {
+            console.log(
+              `MIME-Part übersprungen: ${attachmentName} (${exclusionReason})`,
+            );
+            return;
+          }
+        }
+
         // Eindeutigen Dateinamen erstellen
         let fileName = dateString + "_" + attachmentName;
         fileName = fileName.replace(/[\/\\:*?"<>|@]/g, "_");
@@ -3300,12 +3301,12 @@ nicht über verfügbare Methoden extrahiert werden konnte.`;
   if (errors.length > 0) {
     console.error("Fehler bei folgenden MIME-Parts:", errors);
     const errorMessage = `${errors.length} MIME-Parts konnten nicht hochgeladen werden: ${errors.map((e) => e.fileName).join(", ")}`;
-    browser.runtime.sendMessage({ type: "error", content: errorMessage });
+    notifyPopup({ type: "error", content: errorMessage });
   }
 
   // Success-Message senden wenn MIME-Parts erfolgreich waren
   if (processedFiles.length > 0) {
-    browser.runtime.sendMessage({
+    notifyPopup({
       type: "success",
       content: `${processedFiles.length} zusätzliche MIME-Part(s) erfolgreich hochgeladen`,
     });
@@ -3326,4 +3327,6 @@ nicht über verfügbare Methoden extrahiert werden konnte.`;
     successCount: processedFiles.length,
     errorCount: errors.length,
   });
+
+  return { uploaded: processedFiles.length, failed: errors, error: null };
 }

@@ -17,6 +17,7 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>. */
 }
 
 let currentSelectedCase = null; // Speichert den aktuell ausgewählten Case
+let inboxDetectionSeq = 0;
 let caseMetaData = {}; // Speichert die Metadaten des aktuell ausgewählten Cases
 let caseFolders = {}; // Speichert die Ordner des aktuell ausgewählten Cases
 let selectedCaseFolderID = null; // Speichert den aktuell ausgewählten Ordner des aktuell ausgewählten Cases
@@ -82,6 +83,7 @@ async function resetAndSearchForNewMessage() {
 
   // UI zurücksetzen
   currentSelectedCase = null;
+  updateArchivedCaseNotice(null, false);
   caseMetaData = {};
   caseFolders = {};
   selectedCaseFolderID = null;
@@ -361,12 +363,18 @@ document.addEventListener("DOMContentLoaded", async function () {
           "serverAddress",
         ]);
         const messageData = await getDisplayedMessageFromActiveTab();
-        const attachments = await browser.messages.listAttachments(
-          messageData.id,
-        );
+        const { included: attachments, excluded: excludedAttachments } =
+          splitExcludedAttachments(
+            await browser.messages.listAttachments(messageData.id),
+            await loadAttachmentExclusionSettings(),
+          );
 
         if (attachments.length === 0) {
-          feedback.textContent = i18nMessage("noAttachmentsFeedback");
+          feedback.textContent = i18nMessage(
+            excludedAttachments.length > 0
+              ? "allAttachmentsExcludedFeedback"
+              : "noAttachmentsFeedback",
+          );
           feedback.style.color = "red";
           return;
         }
@@ -537,14 +545,18 @@ document.addEventListener("DOMContentLoaded", async function () {
         }
 
         // Anhänge prüfen
-        const attachments = await browser.messages.listAttachments(
-          messageData.id,
-        );
+        const { included: attachments, excluded: excludedAttachments } =
+          splitExcludedAttachments(
+            await browser.messages.listAttachments(messageData.id),
+            await loadAttachmentExclusionSettings(),
+          );
 
         if (attachments.length === 0) {
           await browser.storage.local.remove("selectedTags");
           feedback.textContent = i18nMessage(
-            "noAttachmentsMessageSavedFeedback",
+            excludedAttachments.length > 0
+              ? "allAttachmentsExcludedMessageSavedFeedback"
+              : "noAttachmentsMessageSavedFeedback",
           );
           feedback.style.color = "goldenrod";
         } else {
@@ -975,33 +987,6 @@ function matchSenderWithCaseName(sender, caseName) {
   return 0; // Kein Match
 }
 
-// Hilfsfunktion: Extrahiert potenzielle Aktenzeichen aus Text mit Regex-Mustern
-function extractFileNumberPatterns(text) {
-  const patterns = [
-    // AZ: / Az.: / Aktenzeichen Präfixe mit verschiedenen Formaten
-    /(?:AZ|Az|Aktenzeichen)[:\.\s]+([0-9]{1,4}[\/\-_][0-9]{1,6}(?:[\/\-_][A-Za-z0-9]+)?)/gi,
-    // Bracket-Format: [2024/123] oder [2024-123-ABC]
-    /\[([0-9]{1,4}[\/\-_][0-9]{1,6}(?:[\/\-_][A-Za-z0-9]+)?)\]/g,
-    // Jahr/Nummer Format (häufigster Fall): 2024/123 oder 2024-123 etc.
-    /\b([0-9]{2,4}[\/\-_][0-9]{1,6}(?:[\/\-_][A-Za-z0-9]+)?)\b/g,
-  ];
-
-  const extractedNumbers = new Set();
-
-  for (const pattern of patterns) {
-    let match;
-    while ((match = pattern.exec(text)) !== null) {
-      // Match kann in Gruppe 1 sein (bei Präfix-Patterns) oder Gruppe 0 (bei direkten Patterns)
-      const fileNumber = match[1] || match[0];
-      if (fileNumber && fileNumber.trim()) {
-        extractedNumbers.add(fileNumber.trim());
-      }
-    }
-  }
-
-  return Array.from(extractedNumbers);
-}
-
 function decodeMimeEncodedWordCharset(bytes, charset) {
   try {
     return new TextDecoder(charset || "utf-8").decode(bytes);
@@ -1252,6 +1237,7 @@ function findBestMatchingCases(rawMessage, casesArray, maxResults = 3) {
 // Funktion: Wählt einen Vorschlag aus und lädt den Case
 async function selectSuggestion(match, loginData) {
   const item = match.item;
+  selectedCaseFolderID = null;
 
   console.log("Vorschlag gewählt - ID: " + item.id);
   console.log("Vorschlag gewählt - Name: " + item.name);
@@ -1291,6 +1277,7 @@ async function selectSuggestion(match, loginData) {
   if (customizableLabel) {
     customizableLabel.textContent = `${item.fileNumber}: ${item.name} (${caseMetaData.reason} - ${caseMetaData.lawyer})`;
   }
+  updateArchivedCaseNotice(item.id, caseMetaData.archived, loginData);
 
   return {
     id: item.id,
@@ -1308,7 +1295,7 @@ function createResultMessage(text, color = "#666") {
   return div;
 }
 
-async function displaySuggestions(matches, loginData) {
+async function displaySuggestions(matches, loginData, detectionId) {
   const suggestionsContainer = document.getElementById("suggestionsContainer");
   const suggestionsList = document.getElementById("suggestionsList");
 
@@ -1344,6 +1331,7 @@ async function displaySuggestions(matches, loginData) {
   );
 
   const metadataResults = await Promise.all(metadataPromises);
+  if (detectionId !== inboxDetectionSeq) return;
 
   matches.forEach((match, index) => {
     const item = match.item;
@@ -1368,6 +1356,9 @@ async function displaySuggestions(matches, loginData) {
     caseDetails.className = "caseDetails";
     caseDetails.textContent = `${metadata.reason || "?"} - ${metadata.lawyer || "?"}`;
     caseInfo.appendChild(caseDetails);
+    if (isArchivedValue(metadata.archived)) {
+      caseName.appendChild(createArchivedBadge());
+    }
 
     const confidenceBadge = document.createElement("span");
     confidenceBadge.className = `confidenceBadge ${confidenceClass}`;
@@ -1395,18 +1386,16 @@ async function displaySuggestions(matches, loginData) {
     suggestionsList.appendChild(div);
   });
 
-  // Auto-select first suggestion if confidence >= 85%
-  if (matches.length > 0 && matches[0].confidence >= 85) {
-    console.log("Auto-selecting top suggestion (confidence >= 85%)");
-    setTimeout(() => {
-      suggestionsList.firstChild.click();
-    }, 100);
+  const match = getUniqueAutoSelectMatch(matches);
+  if (match && !currentSelectedCase) {
+    suggestionsList.children[matches.indexOf(match)].click();
   }
 }
 
 // Funktion zum Suchen des Aktenzeichens in der Nachricht
 // und Anzeige von Vorschlägen (API-basiert)
 async function findFileNumberInRawMessage() {
+  const detectionId = ++inboxDetectionSeq;
   // Nachrichteninhalt abrufen
   const messageData = await getDisplayedMessageFromActiveTab();
   console.log("Message Id: " + messageData.id);
@@ -1432,85 +1421,20 @@ async function findFileNumberInRawMessage() {
     emailStructure.headers?.substring(0, 200),
   );
 
-  // Aktenzeichen-Muster aus der E-Mail extrahieren
-  // Priorisiere Betreff > Header > Body
-  const searchTexts = [
-    emailStructure.subject,
-    emailStructure.headers,
-    emailStructure.bodyStart,
-  ].filter((t) => t);
-
-  const extractedPatterns = new Set();
-  for (const text of searchTexts) {
-    const patterns = extractFileNumberPatterns(text);
-    patterns.forEach((p) => extractedPatterns.add(p));
-  }
-
-  console.log(
-    "Extrahierte Aktenzeichen-Muster:",
-    Array.from(extractedPatterns),
+  // Aktenzeichen in Betreff, Header und Textanfang sowie Akten des Absenders suchen
+  const topMatches = await collectCaseSuggestions(
+    {
+      subject: emailStructure.subject || "",
+      texts: [emailStructure.headers, emailStructure.bodyStart],
+      contactEmails: [extractEmailAddress(messageData.author)],
+      contactLocation: "Absender",
+    },
+    loginData,
   );
 
-  // Wenn keine Muster gefunden, versuche den Betreff direkt zu suchen (falls >= 3 Zeichen)
-  if (
-    extractedPatterns.size === 0 &&
-    emailStructure.subject &&
-    emailStructure.subject.length >= 3
-  ) {
-    console.log(
-      "Keine Muster gefunden, versuche Betreff-Suche:",
-      emailStructure.subject,
-    );
-    extractedPatterns.add(emailStructure.subject);
-  }
-
-  // Für jedes gefundene Muster eine API-Suche durchführen
-  const allResults = [];
-  const seenIds = new Set();
-
-  for (const pattern of extractedPatterns) {
-    // API erfordert mindestens 3 Zeichen
-    if (pattern.length >= 3) {
-      try {
-        const results = await searchCasesApi(
-          loginData.username,
-          loginData.password,
-          loginData.serverAddress,
-          pattern,
-        );
-
-        // Ergebnisse hinzufügen, Duplikate vermeiden
-        for (const result of results) {
-          if (!seenIds.has(result.id)) {
-            seenIds.add(result.id);
-            // Prüfe ob das Aktenzeichen exakt im Betreff vorkommt (höchste Priorität)
-            const inSubject = emailStructure.subjectLower.includes(
-              result.fileNumber.toLowerCase(),
-            );
-            allResults.push({
-              item: result,
-              score: inSubject ? 100 : 50,
-              confidence: inSubject ? 95 : 70,
-              location: inSubject ? "Betreff" : "E-Mail",
-            });
-          }
-        }
-      } catch (error) {
-        console.error("Fehler bei API-Suche für Muster:", pattern, error);
-      }
-    }
-  }
-
-  // Sortiere nach Score
-  allResults.sort((a, b) => b.score - a.score);
-
-  // Begrenze auf Top 3
-  const topMatches = allResults.slice(0, 3);
-
-  console.log("Gefundene Matches:", topMatches);
-
   // Zeige Vorschläge im UI
-  displaySuggestions(topMatches, loginData);
+  if (detectionId !== inboxDetectionSeq) return null;
+  await displaySuggestions(topMatches, loginData, detectionId);
 
   // Gib Top-Match zurück (für Kompatibilität)
   if (topMatches.length > 0) {
@@ -1623,7 +1547,7 @@ async function searchCasesApi(
   password,
   serverAddress,
   searchString,
-  includeArchived = false,
+  includeArchived = true,
 ) {
   // API erfordert mindestens 3 Zeichen
   if (!searchString || searchString.length < 3) {
@@ -1737,7 +1661,7 @@ async function getCaseMetaData(caseId, username, password, serverAddress) {
       if ("lawyer" in data && data.lawyer !== null) {
         extractedData.lawyer = data.lawyer;
       }
-      extractedData;
+      extractedData.archived = isArchivedValue(data.archived);
 
       return extractedData;
     });
@@ -1825,10 +1749,13 @@ async function searchCases(query) {
       }
       resultsListElement.appendChild(div);
     });
+    // Abgelegte Akten nachträglich markieren, die Treffer sind schon sichtbar
+    markArchivedSearchResults(results, resultsListElement, loginData);
 
     // Event Handler für Suchergebnisse
     document.querySelectorAll(".resultItem").forEach((item) => {
       item.addEventListener("click", async function () {
+        selectedCaseFolderID = null;
         currentSelectedCase = {
           id: this.getAttribute("data-id"),
           name: this.getAttribute("data-name"),
@@ -1856,6 +1783,11 @@ async function searchCases(query) {
 
         // Label aktualisieren
         customizableLabel.textContent = `${currentSelectedCase.fileNumber}: ${currentSelectedCase.name} (${caseMetaData.reason} - ${caseMetaData.lawyer})`;
+        updateArchivedCaseNotice(
+          currentSelectedCase.id,
+          caseMetaData.archived,
+          loginData,
+        );
       });
     });
   } catch (error) {

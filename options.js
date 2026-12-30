@@ -28,8 +28,19 @@ document.getElementById("saveButton").addEventListener("click", async function (
   const moveToTrash = document.getElementById("moveToTrash").checked;
   const allowRename = document.getElementById("allowRename").checked;
   const performOcr = document.getElementById("performOcr").checked;
+  const closeComposePopupAfterSaveClick = document.getElementById(
+    "closeComposePopupAfterSaveClick",
+  ).checked;
   const subjectTemplate = document.getElementById("subjectTemplate").value;
   const filenameTemplate = document.getElementById("filenameTemplate").value;
+  const excludeSmallImages =
+    document.getElementById("excludeSmallImages").checked;
+  const excludeSmallImagesMaxKb =
+    parseInt(document.getElementById("excludeSmallImagesMaxKb").value, 10) ||
+    DEFAULT_EXCLUDE_SMALL_IMAGES_MAX_KB;
+  const excludedExtensions = parseExcludedExtensions(
+    document.getElementById("excludedExtensions").value,
+  ).join(", ");
 
   try {
     const hasServerPermission = await requestServerPermission(serverAddress);
@@ -49,8 +60,12 @@ document.getElementById("saveButton").addEventListener("click", async function (
       moveToTrash: moveToTrash,
       allowRename: allowRename,
       performOcr: performOcr,
+      closeComposePopupAfterSaveClick: closeComposePopupAfterSaveClick,
       subjectTemplate: subjectTemplate,
       filenameTemplate: filenameTemplate,
+      excludeSmallImages: excludeSmallImages,
+      excludeSmallImagesMaxKb: excludeSmallImagesMaxKb,
+      excludedExtensions: excludedExtensions,
     })
     .then(() => {
       document.getElementById("saveButton").value =
@@ -150,8 +165,12 @@ document.addEventListener("DOMContentLoaded", function () {
       "moveToTrash",
       "allowRename",
       "performOcr",
+      "closeComposePopupAfterSaveClick",
       "subjectTemplate",
       "filenameTemplate",
+      "excludeSmallImages",
+      "excludeSmallImagesMaxKb",
+      "excludedExtensions",
     ])
     .then((result) => {
       document.getElementById("username").value = result.username || "";
@@ -164,9 +183,17 @@ document.addEventListener("DOMContentLoaded", function () {
         result.allowRename || false;
       document.getElementById("performOcr").checked =
         result.performOcr || false;
+      document.getElementById("closeComposePopupAfterSaveClick").checked =
+        result.closeComposePopupAfterSaveClick || false;
       document.getElementById("subjectTemplate").value =
         result.subjectTemplate || "";
       document.getElementById("filenameTemplate").value =
         result.filenameTemplate || "";
+      document.getElementById("excludeSmallImages").checked =
+        result.excludeSmallImages || false;
+      document.getElementById("excludeSmallImagesMaxKb").value =
+        result.excludeSmallImagesMaxKb || DEFAULT_EXCLUDE_SMALL_IMAGES_MAX_KB;
+      document.getElementById("excludedExtensions").value =
+        result.excludedExtensions || "";
     });
 });
