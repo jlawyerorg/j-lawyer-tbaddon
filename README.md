@@ -90,7 +90,8 @@ Wichtig: Zugangsdaten werden lokal und unverschlüsselt in Thunderbird gespeiche
 - Die Akte wird wie im Posteingang vorgeschlagen: Aktenzeichen in Betreff und zitiertem Text, Beteiligte unter den Empfängern; automatisch gewählt wird sie nur bei einem eindeutigen Treffer. Ändern sich Empfänger oder Betreff, wird erneut gesucht; gibt es dann keinen eindeutigen Treffer mehr, wird die automatische Zuordnung aufgehoben (eine von Hand gewählte Akte bleibt erhalten)
 - Beteiligte der Akte per „An“, „CC“ oder „BCC“ übernehmen; ein Klick auf ein anderes Feld verschiebt die eingetragene Adresse dorthin, erneuter Klick auf das aktuelle Feld entfernt sie, das aktuelle Feld ist hervorgehoben; „Empfänger zurücksetzen“ leert alle Empfängerfelder. Der Betreff wird nur über „Betreff setzen“ geändert
 - „Nach Senden speichern“: die E-Mail wird nach dem Versand in der Akte abgelegt
-- Rechtsklick auf den Button: E-Mail-Vorlagen mit Platzhaltern einfügen (Empfänger der Vorlage wie `{{MANDANT_EMAIL}}` werden mit den Adressen aller Beteiligten dieses Typs eingetragen), Dokumente aus der Akte als Anhang hinzufügen
+- Vor dem Versand wird die automatische Zuordnung auch bei geschlossenem Popup geprüft. Bei zwischenzeitlich geändertem Betreff oder geänderten An-/CC-Adressen bleibt die Nachricht zur Prüfung geöffnet. Eine manuelle Auswahl oder ein Klick auf „Nach Senden speichern“ bestätigt die Akte.
+- Rechtsklick auf den Button: E-Mail-Vorlagen mit Platzhaltern einfügen oder Dokumente aus der Akte anhängen. Bei Vorlagen mit Empfängern ist die gesamte Empfängerliste zu bestätigen. `{{MANDANT_EMAIL}}` kann mehrere Mandanten erfassen.
 
 ## Hinweise und Sicherheit
 

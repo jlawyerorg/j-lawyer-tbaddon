@@ -48,6 +48,19 @@ function extractFileNumberPatterns(text) {
   return Array.from(extractedNumbers);
 }
 
+function getUniqueAutoSelectMatch(matches) {
+  const confident = matches.filter((match) => match.confidence >= 85);
+  return confident.length === 1 ? confident[0] : null;
+}
+
+function containsFileNumber(text, number) {
+  if (!number?.trim()) return false;
+  const escaped = number.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(
+    `(?<![\\p{L}\\p{N}_/-])${escaped}(?![\\p{L}\\p{N}_/-])`, "iu",
+  ).test(text);
+}
+
 // subject: Betreff, texts: weitere Texte (Header, Textanfang inkl. Zitat),
 // contactEmails: Adressen, deren Beteiligten-Akten vorgeschlagen werden,
 // contactLocation: Bezeichnung dieser Quelle ("Absender" bzw. "Empfänger")
@@ -56,7 +69,7 @@ async function collectCaseSuggestions(
   loginData,
   maxResults = 3,
 ) {
-  const subjectLower = subject.toLowerCase();
+  const subjectPatterns = extractFileNumberPatterns(subject);
 
   // Aktenzeichen-Muster extrahieren, Priorität Betreff > weitere Texte
   const extractedPatterns = new Set();
@@ -106,11 +119,12 @@ async function collectCaseSuggestions(
         continue;
       }
       // Prüfe ob das Aktenzeichen exakt im Betreff vorkommt (höchste Priorität)
-      const inSubject = subjectLower.includes(result.fileNumber.toLowerCase());
+      const inSubject = containsFileNumber(subject, result.fileNumber);
+      const inText = texts.some((text) => text && containsFileNumber(text, result.fileNumber));
       const entry = {
         item: result,
         score: inSubject ? 100 : 50,
-        confidence: inSubject ? 95 : 70,
+        confidence: inSubject ? 95 : inText && !subjectPatterns.length ? 70 : 60,
         location: inSubject ? "Betreff" : "E-Mail",
       };
       resultsById.set(result.id, entry);

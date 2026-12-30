@@ -44,6 +44,10 @@
                 <li>
                     <strong>Version 1.10.1</strong>
                     <ul>
+                        <li>Each compose window keeps its own case, folder, tags and custom filename when the background script restarts. Parallel uploads use independent destinations.</li>
+                        <li>Case detection checks complete file numbers. The inbox also requires a unique match for automatic selection.</li>
+                        <li>If the subject or To/CC addresses no longer match the automatic assignment at send time, the draft stays open. Check the case in j-lawyer and send again.</li>
+                        <li>Removing an address from one recipient field leaves the other fields unchanged.</li>
                         <li>
                             Fixed: after cancelling or a failed sending attempt, the email is saved to the case again when it is sent once more.
                         </li>
@@ -84,7 +88,7 @@
                             Fixed: with a password containing special characters (e.g. umlauts), the documents of a case were missing from the compose context menu and saving several messages via "Save" failed (HTTP 401).
                         </li>
                         <li>
-                            Email templates: recipients defined in the template (e.g. {{MANDANT_EMAIL}}) are now added to To/CC/BCC, with the addresses of all parties of that type (e.g. several clients). Parties without an address are reported.
+                            Email templates: placeholders such as {{MANDANT_EMAIL}} can match several clients. Review the full To/CC/BCC list before inserting the template. Missing addresses are reported.
                         </li>
                     </ul>
                 </li>
@@ -224,6 +228,10 @@
             <li>
                 <strong>Version 1.10.1</strong>
                 <ul>
+                    <li>Jedes Verfassen-Fenster behält Akte, Ordner, Etiketten und eigenen Dateinamen, auch wenn das Hintergrundskript neu startet. Parallele Uploads verwenden jeweils ihr eigenes Ablageziel.</li>
+                    <li>Die Aktenerkennung prüft vollständige Aktenzeichen. Auch im Posteingang wird eine Akte nur bei einem eindeutigen Treffer automatisch ausgewählt.</li>
+                    <li>Wenn Betreff oder An-/CC-Adressen beim Senden von der automatischen Zuordnung abweichen, bleibt der Entwurf geöffnet. Prüfen Sie die Akte in j-lawyer und senden Sie erneut.</li>
+                    <li>Beim Entfernen einer Adresse bleiben die anderen Empfängerfelder unverändert.</li>
                     <li>
                         Fehlerbehebung: Nach einem abgebrochenen oder fehlgeschlagenen Versand wird die E-Mail beim erneuten Senden wieder in der Akte gespeichert.
                     </li>
@@ -264,7 +272,7 @@
                         Fehlerbehebung: Bei einem Passwort mit Sonderzeichen (z. B. Umlauten) fehlten die Dokumente der Akte im Kontextmenü des Verfassen-Fensters, und das Speichern mehrerer Nachrichten über „Speichern“ schlug fehl (HTTP 401).
                     </li>
                     <li>
-                        E-Mail-Vorlagen: In der Vorlage hinterlegte Empfänger (z. B. {{MANDANT_EMAIL}}) werden jetzt in An/CC/BCC eingetragen, mit den Adressen aller Beteiligten dieses Typs (z. B. mehrerer Mandanten). Beteiligte ohne Adresse werden gemeldet.
+                        E-Mail-Vorlagen: Platzhalter wie {{MANDANT_EMAIL}} können mehrere Mandanten erfassen. Vor dem Einfügen bestätigen Sie die vollständige Empfängerliste für An, CC und BCC. Fehlende Adressen werden gemeldet.
                     </li>
                 </ul>
             </li>

@@ -128,7 +128,7 @@ Uses `browser.storage.local` for caching:
 - `excludeSmallImages`, `excludeSmallImagesMaxKb`, `excludedExtensions` - Attachment exclusion settings
 - `closeComposePopupAfterSaveClick` - Close the compose popup after "Save after sending"
 - `popupWindowSize`, `composePopupWindowSize`, `bundleSaveWindowSize` - Remembered window sizes
-- `composeCaseContexts` - Case, documents and folder tree per compose tab (for the compose context menu)
+- `browser.storage.session`: `composeCase:<tabId>` stores case, documents, folder, tags and filename per compose tab; `sending:<tabId>` holds the verified destination between `onBeforeSend` and `onAfterSend`.
 - `composeMenuIdsCreated` - IDs of the compose menu entries (to remove them after the background script was suspended)
 
 ## Key Workflows
@@ -156,7 +156,7 @@ Uses `browser.storage.local` for caching:
 - Case detection via `collectCaseSuggestions()` (subject, quoted body, To/CC addresses); re-runs every 2 s when To/CC or subject changed and stayed stable, unless the user picked a case manually
 - Auto-selection only for a unique match (exactly one suggestion ≥ 85 %); if a re-run finds none, the automatic assignment is cleared (`clearSaveToCaseAfterSend`). Case selection goes through `applySelectedCase()` (resets the folder, reports success only after the background confirmed)
 - A reopened popup first takes over the assignment the background holds for its compose tab (`getComposeCaseState`: case, folder, tags, `chosenManually`), so display and save after sending stay in step
-- Templates/documents in the compose_action context menu use the case of the tab the menu was opened in (`composeCaseContexts`, menu rebuilt in `menus.onShown`)
+- Templates/documents in the compose_action context menu use the case of the tab the menu was opened in (`getComposeCaseContext`, menu rebuilt in `menus.onShown`). Template recipients are reviewed in `compose-review.html`.
 - Parties list: To/CC/BCC toggle buttons (moving keeps the address actually entered, the subject is not changed), highlight of the current field (matched against all contact addresses), "reset recipients"
 - Context menu provides:
   - Insert email template (with placeholder substitution; recipients from the template, e.g. `{{MANDANT_EMAIL}}` → all clients, are added to To/CC/BCC)

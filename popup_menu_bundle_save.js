@@ -405,10 +405,7 @@ async function suggestCaseForSelectedMessages() {
         ),
       ),
     );
-    const uniqueMatches = matchesPerMessage.map((matches) => {
-      const confident = matches.filter((match) => match.confidence >= 85);
-      return confident.length === 1 ? confident[0] : null;
-    });
+    const uniqueMatches = matchesPerMessage.map(getUniqueAutoSelectMatch);
     const caseIds = new Set(uniqueMatches.map((match) => match?.item.id));
     if (uniqueMatches.includes(null) || caseIds.size !== 1) {
       console.log("Kein gemeinsamer eindeutiger Aktenvorschlag für die Auswahl");

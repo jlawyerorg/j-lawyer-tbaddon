@@ -23,6 +23,8 @@
     "scripts": [
       "i18n.js",
       "attachment-filter.js",
+      "compose-state.js",
+      "compose-storage.js",
       "template-recipients.js",
       "background.js",
       "background_menu.js",

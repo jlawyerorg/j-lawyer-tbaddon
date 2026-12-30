@@ -17,6 +17,7 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>. */
 }
 
 let currentSelectedCase = null; // Speichert den aktuell ausgewählten Case
+let inboxDetectionSeq = 0;
 let caseMetaData = {}; // Speichert die Metadaten des aktuell ausgewählten Cases
 let caseFolders = {}; // Speichert die Ordner des aktuell ausgewählten Cases
 let selectedCaseFolderID = null; // Speichert den aktuell ausgewählten Ordner des aktuell ausgewählten Cases
@@ -1236,6 +1237,7 @@ function findBestMatchingCases(rawMessage, casesArray, maxResults = 3) {
 // Funktion: Wählt einen Vorschlag aus und lädt den Case
 async function selectSuggestion(match, loginData) {
   const item = match.item;
+  selectedCaseFolderID = null;
 
   console.log("Vorschlag gewählt - ID: " + item.id);
   console.log("Vorschlag gewählt - Name: " + item.name);
@@ -1293,7 +1295,7 @@ function createResultMessage(text, color = "#666") {
   return div;
 }
 
-async function displaySuggestions(matches, loginData) {
+async function displaySuggestions(matches, loginData, detectionId) {
   const suggestionsContainer = document.getElementById("suggestionsContainer");
   const suggestionsList = document.getElementById("suggestionsList");
 
@@ -1329,6 +1331,7 @@ async function displaySuggestions(matches, loginData) {
   );
 
   const metadataResults = await Promise.all(metadataPromises);
+  if (detectionId !== inboxDetectionSeq) return;
 
   matches.forEach((match, index) => {
     const item = match.item;
@@ -1383,18 +1386,16 @@ async function displaySuggestions(matches, loginData) {
     suggestionsList.appendChild(div);
   });
 
-  // Auto-select first suggestion if confidence >= 85%
-  if (matches.length > 0 && matches[0].confidence >= 85) {
-    console.log("Auto-selecting top suggestion (confidence >= 85%)");
-    setTimeout(() => {
-      suggestionsList.firstChild.click();
-    }, 100);
+  const match = getUniqueAutoSelectMatch(matches);
+  if (match && !currentSelectedCase) {
+    suggestionsList.children[matches.indexOf(match)].click();
   }
 }
 
 // Funktion zum Suchen des Aktenzeichens in der Nachricht
 // und Anzeige von Vorschlägen (API-basiert)
 async function findFileNumberInRawMessage() {
+  const detectionId = ++inboxDetectionSeq;
   // Nachrichteninhalt abrufen
   const messageData = await getDisplayedMessageFromActiveTab();
   console.log("Message Id: " + messageData.id);
@@ -1432,7 +1433,8 @@ async function findFileNumberInRawMessage() {
   );
 
   // Zeige Vorschläge im UI
-  displaySuggestions(topMatches, loginData);
+  if (detectionId !== inboxDetectionSeq) return null;
+  await displaySuggestions(topMatches, loginData, detectionId);
 
   // Gib Top-Match zurück (für Kompatibilität)
   if (topMatches.length > 0) {
@@ -1753,6 +1755,7 @@ async function searchCases(query) {
     // Event Handler für Suchergebnisse
     document.querySelectorAll(".resultItem").forEach((item) => {
       item.addEventListener("click", async function () {
+        selectedCaseFolderID = null;
         currentSelectedCase = {
           id: this.getAttribute("data-id"),
           name: this.getAttribute("data-name"),

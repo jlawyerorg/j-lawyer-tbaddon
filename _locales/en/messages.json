@@ -1,4 +1,9 @@
 {
+  "dismissReview": { "message": "Close" },
+  "applyTemplate": { "message": "Insert template with these recipients" },
+  "checkTemplateRecipients": { "message": "Please review all recipients of this message." },
+  "reviewFailed": { "message": "The template could not be applied. Please check the case and reopen the template." },
+  "checkCaseBeforeSend": { "message": "The case assignment could not be verified. Your message was not sent. Open j-lawyer in the compose window, review the case and send again." },
   "extensionName": {
     "message": "j-lawyer.org for Thunderbird"
   },

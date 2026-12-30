@@ -1,4 +1,9 @@
 {
+  "dismissReview": { "message": "Schließen" },
+  "applyTemplate": { "message": "Vorlage mit diesen Empfängern einfügen" },
+  "checkTemplateRecipients": { "message": "Bitte prüfen Sie alle Empfänger der Nachricht." },
+  "reviewFailed": { "message": "Die Vorlage konnte nicht übernommen werden. Bitte prüfen Sie die Akte und öffnen Sie die Vorlage erneut." },
+  "checkCaseBeforeSend": { "message": "Die Aktenzuordnung konnte nicht bestätigt werden. Die Nachricht wurde nicht gesendet. Bitte öffnen Sie j-lawyer im Verfassen-Fenster, prüfen Sie die Zuordnung und senden Sie erneut." },
   "extensionName": {
     "message": "j-lawyer.org for Thunderbird"
   },
