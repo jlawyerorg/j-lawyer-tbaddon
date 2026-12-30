@@ -159,7 +159,23 @@ async function applySelectedCase(caseData, loginData, options = {}) {
     // "Betreff setzen"-Button einblenden, da eine Akte ausgewählt wurde
     document.getElementById("setSubjectButton").style.display = "block";
 
-    await updateSaveAfterSendStateForComposeTab();
+    // Beim Wiederherstellen kennt der Hintergrund die Zuordnung schon; erneutes Senden könnte
+    // dort gespeicherte Angaben wie einen eigenen Dateinamen überschreiben
+    if (!options.skipBackgroundUpdate) {
+      try {
+        await updateSaveAfterSendStateForComposeTab();
+      } catch (error) {
+        console.error("Akte konnte nicht an den Hintergrund übergeben werden:", error);
+        if (!isStale()) {
+          // Anzeige wieder an die Zuordnung angleichen, die der Hintergrund tatsächlich hält
+          resetCaseSelectionUi();
+          await restoreComposeCaseState();
+          feedback.textContent = i18nMessage("errorPrefix", [error.message]);
+          feedback.style.color = "red";
+        }
+        return false;
+      }
+    }
     if (isStale()) {
       return false;
     }
@@ -174,6 +190,26 @@ async function applySelectedCase(caseData, loginData, options = {}) {
     }
     return false;
   }
+}
+
+// Setzt die Anzeige auf "keine Akte" zurück (ohne den Hintergrund zu ändern)
+function resetCaseSelectionUi() {
+  caseSelectionSeq++;
+  currentSelectedCase = null;
+  selectedCaseFolderID = null;
+  caseFolders = {};
+
+  const customizableLabel = document.getElementById("customizableLabel");
+  customizableLabel.textContent = i18nMessage("noSuggestion");
+  updateArchivedCaseNotice(null, false, null);
+
+  const foldersHeading = document.createElement("h3");
+  foldersHeading.textContent = i18nMessage("foldersHeading");
+  document.getElementById("treeContainer").replaceChildren(foldersHeading);
+  document.getElementById("partiesList").replaceChildren();
+  document
+    .querySelectorAll(".suggestionItem.selected")
+    .forEach((el) => el.classList.remove("selected"));
 }
 
 // Zeigt die Zuordnung, die der Hintergrund für diesen Verfassen-Tab bereits hält; danach entscheidet die
@@ -219,7 +255,11 @@ async function restoreComposeCaseState() {
         fileNumber: state.caseData.fileNumber || caseMetaData.fileNumber,
       },
       loginData,
-      { caseMetaData, folderId: state.selectedCaseFolderID },
+      {
+        caseMetaData,
+        folderId: state.selectedCaseFolderID,
+        skipBackgroundUpdate: true,
+      },
     );
   } catch (error) {
     console.error("Bestehende Aktenzuordnung konnte nicht übernommen werden:", error);
@@ -231,22 +271,7 @@ async function restoreComposeCaseState() {
 
 // Hebt eine automatisch gewählte Akte auf, wenn die erneute Erkennung keinen eindeutigen Treffer mehr liefert
 async function clearAutoSelectedCase(tabId) {
-  caseSelectionSeq++;
-  currentSelectedCase = null;
-  selectedCaseFolderID = null;
-  caseFolders = {};
-
-  const customizableLabel = document.getElementById("customizableLabel");
-  customizableLabel.textContent = i18nMessage("noSuggestion");
-  updateArchivedCaseNotice(null, false, null);
-
-  const foldersHeading = document.createElement("h3");
-  foldersHeading.textContent = i18nMessage("foldersHeading");
-  document.getElementById("treeContainer").replaceChildren(foldersHeading);
-  document.getElementById("partiesList").replaceChildren();
-  document
-    .querySelectorAll(".suggestionItem.selected")
-    .forEach((el) => el.classList.remove("selected"));
+  resetCaseSelectionUi();
 
   const response = await browser.runtime.sendMessage({
     type: "clearSaveToCaseAfterSend",

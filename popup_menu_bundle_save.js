@@ -67,8 +67,9 @@ document.addEventListener("DOMContentLoaded", async function () {
   await browser.storage.local.remove("selectedTags");
   await fillTagsList();
 
-  // Akte wie im Posteingang vorschlagen (Aktenzeichen im Betreff, Absender als Beteiligter)
-  await suggestCaseForSelectedMessages();
+  // Akte wie im Posteingang vorschlagen (Aktenzeichen im Betreff, Absender als Beteiligter);
+  // läuft nebenher, damit die Suche sofort benutzbar ist (Fehler fängt die Funktion selbst ab)
+  suggestCaseForSelectedMessages();
 
   // Setzt den Fokus auf das Suchfeld
   document.getElementById("searchInput").focus();
