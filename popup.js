@@ -1732,11 +1732,7 @@ async function searchCases(query) {
       return;
     }
 
-    const archivedStates = await Promise.all(
-      results.map((item) => isCaseArchivedInSearch(item.id, loginData)),
-    );
-
-    results.forEach((item, index) => {
+    results.forEach((item) => {
       const div = document.createElement("div");
       div.className = "resultItem";
       div.setAttribute("data-id", item.id);
@@ -1749,11 +1745,10 @@ async function searchCases(query) {
       if (item.reason) {
         div.textContent += ` - ${item.reason}`;
       }
-      if (archivedStates[index]) {
-        div.appendChild(createArchivedBadge());
-      }
       resultsListElement.appendChild(div);
     });
+    // Abgelegte Akten nachträglich markieren, die Treffer sind schon sichtbar
+    markArchivedSearchResults(results, resultsListElement, loginData);
 
     // Event Handler für Suchergebnisse
     document.querySelectorAll(".resultItem").forEach((item) => {

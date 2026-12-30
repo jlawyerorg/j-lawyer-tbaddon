@@ -23,6 +23,7 @@
     "scripts": [
       "i18n.js",
       "attachment-filter.js",
+      "template-recipients.js",
       "background.js",
       "background_menu.js",
       "browser_action.js"

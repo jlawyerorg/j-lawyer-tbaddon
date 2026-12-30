@@ -47,6 +47,45 @@
                         <li>
                             Fixed: after cancelling or a failed sending attempt, the email is saved to the case again when it is sent once more.
                         </li>
+                        <li>
+                            Fixed: a case picked via "Search case" in the compose window was not passed on, the email could still be saved to the previously detected case.
+                        </li>
+                        <li>
+                            Fixed: after closing and reopening the add-on window, the case assigned for saving after sending was no longer shown, although the email was still saved to it. The window now shows the assignment again, including folder and tags.
+                        </li>
+                        <li>
+                            Fixed: moving a party from To to CC/BCC replaced the address actually entered with the party's main address.
+                        </li>
+                        <li>
+                            Compose window: if case detection no longer finds a unique match after the subject or recipients change, the automatic case assignment is removed. A case picked by hand is kept.
+                        </li>
+                        <li>
+                            Compose window: a case is only selected automatically if the match is unique; a file number from quoted text plus a recipient who is involved in several cases is only suggested.
+                        </li>
+                        <li>
+                            Fixed: with several compose windows open, templates and documents from the context menu used the case of the window last used.
+                        </li>
+                        <li>
+                            Fixed: after switching cases, the folder of the previous case could still be used for saving.
+                        </li>
+                        <li>
+                            Adding a party no longer changes the subject; the subject is only changed via "Set subject".
+                        </li>
+                        <li>
+                            Context menu dialog: the case is now suggested like in the inbox popup if all selected messages clearly match the same case (file number in the subject, sender as party). Switching cases resets the folder.
+                        </li>
+                        <li>
+                            Context menu dialog for multiple messages: messages that were not saved completely are listed at the end instead of being hidden by a later success message.
+                        </li>
+                        <li>
+                            Case search: results appear immediately, the "(archived)" mark is added afterwards and only loaded for the results shown.
+                        </li>
+                        <li>
+                            Fixed: with a password containing special characters (e.g. umlauts), the documents of a case were missing from the compose context menu and saving several messages via "Save" failed (HTTP 401).
+                        </li>
+                        <li>
+                            Email templates: recipients defined in the template (e.g. {{MANDANT_EMAIL}}) are now added to To/CC/BCC, with the addresses of all parties of that type (e.g. several clients). Parties without an address are reported.
+                        </li>
                     </ul>
                 </li>
                 <li>
@@ -187,6 +226,45 @@
                 <ul>
                     <li>
                         Fehlerbehebung: Nach einem abgebrochenen oder fehlgeschlagenen Versand wird die E-Mail beim erneuten Senden wieder in der Akte gespeichert.
+                    </li>
+                    <li>
+                        Fehlerbehebung: Eine über „Fall suchen“ gewählte Akte wurde im Verfassen-Fenster nicht übernommen, die E-Mail konnte weiter in der zuvor erkannten Akte landen.
+                    </li>
+                    <li>
+                        Fehlerbehebung: Nach dem Schließen und erneuten Öffnen des Fensters der Erweiterung wurde die Akte, in der die E-Mail nach dem Senden gespeichert wird, nicht mehr angezeigt, obwohl weiterhin dort gespeichert wurde. Das Fenster zeigt die Zuordnung jetzt wieder an, samt Ordner und Etiketten.
+                    </li>
+                    <li>
+                        Fehlerbehebung: Beim Verschieben eines Beteiligten von An nach CC/BCC wurde die tatsächlich eingetragene Adresse durch seine Hauptadresse ersetzt.
+                    </li>
+                    <li>
+                        Verfassen-Fenster: Findet die Aktenerkennung nach einer Änderung von Betreff oder Empfängern keinen eindeutigen Treffer mehr, wird die automatische Aktenzuordnung aufgehoben. Eine von Hand gewählte Akte bleibt erhalten.
+                    </li>
+                    <li>
+                        Verfassen-Fenster: Automatisch gewählt wird eine Akte nur bei eindeutigem Treffer; ein Aktenzeichen aus dem Zitat zusammen mit einem Empfänger, der an mehreren Akten beteiligt ist, wird nur vorgeschlagen.
+                    </li>
+                    <li>
+                        Fehlerbehebung: Bei mehreren offenen Verfassen-Fenstern verwendeten Vorlagen und Dokumente aus dem Kontextmenü die Akte des zuletzt benutzten Fensters.
+                    </li>
+                    <li>
+                        Fehlerbehebung: Nach einem Aktenwechsel konnte noch der Ordner der vorherigen Akte zum Speichern verwendet werden.
+                    </li>
+                    <li>
+                        Das Übernehmen eines Beteiligten ändert den Betreff nicht mehr; der Betreff wird nur über „Betreff setzen“ geändert.
+                    </li>
+                    <li>
+                        Kontextmenü-Dialog: Die Akte wird jetzt wie im Posteingangs-Popup vorgeschlagen, wenn alle markierten Nachrichten eindeutig zur selben Akte passen (Aktenzeichen im Betreff, Absender als Beteiligter). Ein Aktenwechsel setzt den Ordner zurück.
+                    </li>
+                    <li>
+                        Kontextmenü-Dialog für mehrere Nachrichten: Nicht vollständig gespeicherte Nachrichten werden am Ende aufgelistet, statt von einer späteren Erfolgsmeldung überdeckt zu werden.
+                    </li>
+                    <li>
+                        Aktensuche: Die Treffer erscheinen sofort, die Kennzeichnung „(archiviert)“ wird nachträglich und nur für die angezeigten Treffer geladen.
+                    </li>
+                    <li>
+                        Fehlerbehebung: Bei einem Passwort mit Sonderzeichen (z. B. Umlauten) fehlten die Dokumente der Akte im Kontextmenü des Verfassen-Fensters, und das Speichern mehrerer Nachrichten über „Speichern“ schlug fehl (HTTP 401).
+                    </li>
+                    <li>
+                        E-Mail-Vorlagen: In der Vorlage hinterlegte Empfänger (z. B. {{MANDANT_EMAIL}}) werden jetzt in An/CC/BCC eingetragen, mit den Adressen aller Beteiligten dieses Typs (z. B. mehrerer Mandanten). Beteiligte ohne Adresse werden gemeldet.
                     </li>
                 </ul>
             </li>

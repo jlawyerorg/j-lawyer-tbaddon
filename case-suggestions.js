@@ -134,10 +134,16 @@ async function collectCaseSuggestions(
     for (const contactCase of contactCases) {
       const existingResult = resultsById.get(contactCase.id);
       if (existingResult) {
-        // Aktenzeichen-Treffer und Beteiligten-Adresse bestätigen sich gegenseitig
+        // Aktenzeichen-Treffer und Beteiligten-Adresse bestätigen sich gegenseitig. Voll zählt das nur,
+        // wenn die Adresse zu genau dieser einen Akte gehört: Ist der Beteiligte an mehreren Akten
+        // beteiligt (z. B. Versicherung), reicht ein Aktenzeichen aus dem Zitat nicht für die
+        // automatische Auswahl (85 %), der Treffer wird nur vorgeschlagen.
         if (!existingResult.location.includes(contactLocation)) {
           existingResult.score = Math.min(existingResult.score + 30, 100);
-          existingResult.confidence = Math.min(existingResult.confidence + 15, 99);
+          existingResult.confidence = Math.min(
+            existingResult.confidence + (isUniqueContactCase ? 15 : 5),
+            99,
+          );
           existingResult.location += " + " + contactLocation;
         }
         continue;

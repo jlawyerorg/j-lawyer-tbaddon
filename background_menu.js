@@ -86,20 +86,6 @@ browser.menus.onClicked.addListener(async (info, tab) => {
       }
     }
 
-    // Lade gespeicherte Fenstergröße oder verwende Standardwerte
-    const savedSize = await browser.storage.local.get("bundleSaveWindowSize");
-    const width = savedSize.bundleSaveWindowSize?.width || 700;
-    const height = savedSize.bundleSaveWindowSize?.height || 650;
-
-    const newWindow = await browser.windows.create({
-      url: browser.runtime.getURL("popup_menu_bundle_save.html"),
-      type: "popup",
-      width: width,
-      height: height,
-    });
-
-    bundleSaveWindowId = newWindow.id;
-
     // Nachrichten bestimmen: bevorzugt info.selectedMessages, sonst via mailTabId, sonst aktiver Mail-Tab
     let selection = info.selectedMessages;
     if (!selection) {
@@ -124,8 +110,23 @@ browser.menus.onClicked.addListener(async (info, tab) => {
       return;
     }
 
+    // Vor dem Öffnen setzen: der Dialog fragt die Nachrichten gleich beim Laden ab
     console.log("Ausgewählte Nachrichten:", selection);
     messagesToSaveObjects = selection;
+
+    // Lade gespeicherte Fenstergröße oder verwende Standardwerte
+    const savedSize = await browser.storage.local.get("bundleSaveWindowSize");
+    const width = savedSize.bundleSaveWindowSize?.width || 700;
+    const height = savedSize.bundleSaveWindowSize?.height || 650;
+
+    const newWindow = await browser.windows.create({
+      url: browser.runtime.getURL("popup_menu_bundle_save.html"),
+      type: "popup",
+      width: width,
+      height: height,
+    });
+
+    bundleSaveWindowId = newWindow.id;
 
     let meta = selection.messages.map((message) => ({
       id: message.id,
@@ -151,7 +152,9 @@ async function sendEmailToServerFromSelection(
   password,
   serverAddress,
   selectedTags = [],
+  options = {},
 ) {
+  const shouldNotify = options.notify !== false;
   /*
     This function sends an email to a server. It takes five parameters: a single message from a selection,
     a case ID, a username, a password, and a server address.
@@ -213,7 +216,10 @@ async function sendEmailToServerFromSelection(
 
     // Headers erstellen
     const headers = new Headers();
-    const loginBase64Encoded = btoa(`${username}:${password}`);
+    // Zugangsdaten als UTF-8 kodieren (wie bei allen anderen Anfragen), sonst 401 bei Umlauten o. Ä.
+    const loginBase64Encoded = btoa(
+      unescape(encodeURIComponent(username + ":" + password)),
+    );
     headers.append("Authorization", "Basic " + loginBase64Encoded);
     headers.append("Content-Type", "application/json");
 
@@ -261,7 +267,9 @@ async function sendEmailToServerFromSelection(
     );
 
     // Erfolgsnachricht senden
-    await browser.runtime.sendMessage({ type: "success" });
+    if (shouldNotify) {
+      await browser.runtime.sendMessage({ type: "success" });
+    }
 
     if (selectedTags && selectedTags.length > 0) {
       for (const documentTag of selectedTags) {
@@ -284,12 +292,16 @@ async function sendEmailToServerFromSelection(
     logActivity("sendEmailToServerFromSelection", {
       "TAG veraktet hinzugefügt": fileName,
     });
+    return { ok: true };
   } catch (error) {
     console.error("Error:", error);
-    await browser.runtime.sendMessage({
-      type: "error",
-      content: error.message,
-    });
+    if (shouldNotify) {
+      await browser.runtime.sendMessage({
+        type: "error",
+        content: error.message,
+      });
+    }
+    return { ok: false, error: error.message };
   }
 }
 
@@ -683,6 +695,20 @@ async function addTagToMessageFromSelection(messageId, tagName, tagColor) {
 
 // Empfangen der Nachrichten vom Popup
 browser.runtime.onMessage.addListener((message) => {
+  // Der Dialog fragt die markierten Nachrichten ab, um die Akte vorzuschlagen
+  if (
+    message.type === "getBundleSaveMessages" &&
+    message.source === "popup_menu_bundle_save"
+  ) {
+    return Promise.resolve({
+      messages: (messagesToSaveObjects?.messages || []).map((m) => ({
+        id: m.id,
+        subject: m.subject,
+        author: m.author,
+      })),
+    });
+  }
+
   if (
     (message.type === "fileNumber" || message.type === "case") &&
     message.source === "popup_menu_bundle_save"
@@ -724,65 +750,152 @@ async function saveSelectedMessagesToCase(message) {
   selectedCaseFolderID = message.selectedCaseFolderID;
 
   documentCounter = 0;
-  for (const selectedMessage of messagesToSaveObjects.messages) {
+  // Ergebnis je Nachricht sammeln, damit ein späterer Erfolg einen Fehler nicht überdeckt
+  const failedMessages = [];
+  const selectedMessages = messagesToSaveObjects.messages;
+  for (const selectedMessage of selectedMessages) {
     console.log("Speichere ausgewählte Nachricht:", selectedMessage.id, saveMode);
-
-    if (saveMode === "full") {
-      await sendEmailToServerFromSelection(
+    let problems;
+    try {
+      problems = await saveSingleSelectedMessage(
         selectedMessage,
+        saveMode,
         caseId,
         username,
         password,
         serverAddress,
         selectedTags,
       );
-      continue;
+    } catch (error) {
+      console.error(
+        "Fehler beim Speichern der Nachricht:",
+        selectedMessage.id,
+        error,
+      );
+      problems = [error.message];
     }
-
-    if (saveMode === "messageOnly" || saveMode === "both") {
-      await browser.storage.local.set({ selectedTags });
-      await sendOnlyMessageToServer(
-        caseId,
-        username,
-        password,
-        serverAddress,
-        null,
-        selectedMessage.id,
-        { clearSelectedTags: false },
-      );
-    }
-
-    if (saveMode === "attachmentsOnly" || saveMode === "both") {
-      const attachments = await browser.messages.listAttachments(
-        selectedMessage.id,
-      );
-      if (attachments.length === 0) {
-        // Bei "both" wurde die Nachricht bereits gespeichert, bei "attachmentsOnly" gibt es nichts zu tun
-        await logActivity(
-          "saveSelectedMessagesToCase",
-          "Keine Anhänge in Nachricht: " + selectedMessage.subject,
-        );
-        if (saveMode === "attachmentsOnly") {
-          await browser.runtime.sendMessage({
-            type: "error",
-            content: i18nMessage("noAttachmentsFeedback"),
-          });
-        }
-        continue;
-      }
-
-      await browser.storage.local.set({ selectedTags });
-      await sendAttachmentsToServer(
-        caseId,
-        username,
-        password,
-        serverAddress,
-        selectedMessage.id,
-      );
+    if (problems.length > 0) {
+      failedMessages.push({ subject: selectedMessage.subject, problems });
     }
   }
   documentCounter = 0;
   await browser.storage.local.remove("selectedTags");
+
+  await logActivity("saveSelectedMessagesToCase", {
+    caseId,
+    saveMode,
+    total: selectedMessages.length,
+    failed: failedMessages,
+  });
+
+  if (failedMessages.length === 0) {
+    await browser.runtime.sendMessage({ type: "success" });
+    return;
+  }
+  const details = failedMessages
+    .map(
+      (entry) =>
+        `„${entry.subject || i18nMessage("composeNoSubject")}“ (${entry.problems.join("; ")})`,
+    )
+    .join(", ");
+  await browser.runtime.sendMessage({
+    type: "error",
+    content: i18nMessage("bundleSaveIncompleteFeedback", [
+      String(failedMessages.length),
+      String(selectedMessages.length),
+      details,
+    ]),
+  });
+}
+
+// Speichert eine Nachricht im gewählten Modus und gibt die aufgetretenen Probleme zurück (leer = vollständig gespeichert)
+async function saveSingleSelectedMessage(
+  selectedMessage,
+  saveMode,
+  caseId,
+  username,
+  password,
+  serverAddress,
+  selectedTags,
+) {
+  const problems = [];
+
+  if (saveMode === "full") {
+    const result = await sendEmailToServerFromSelection(
+      selectedMessage,
+      caseId,
+      username,
+      password,
+      serverAddress,
+      selectedTags,
+      { notify: false },
+    );
+    if (!result.ok) {
+      problems.push(i18nMessage("bundleSaveMessageFailed", [result.error]));
+    }
+    return problems;
+  }
+
+  if (saveMode === "messageOnly" || saveMode === "both") {
+    await browser.storage.local.set({ selectedTags });
+    const result = await sendOnlyMessageToServer(
+      caseId,
+      username,
+      password,
+      serverAddress,
+      null,
+      selectedMessage.id,
+      { clearSelectedTags: false, notify: false },
+    );
+    if (!result?.ok) {
+      problems.push(
+        i18nMessage("bundleSaveMessageFailed", [
+          result?.error || i18nMessage("unknownError"),
+        ]),
+      );
+    }
+  }
+
+  if (saveMode === "attachmentsOnly" || saveMode === "both") {
+    const attachments = await browser.messages.listAttachments(
+      selectedMessage.id,
+    );
+    if (attachments.length === 0) {
+      // Bei "both" wurde die Nachricht bereits gespeichert, bei "attachmentsOnly" gibt es nichts zu speichern
+      await logActivity(
+        "saveSelectedMessagesToCase",
+        "Keine Anhänge in Nachricht: " + selectedMessage.subject,
+      );
+      if (saveMode === "attachmentsOnly") {
+        problems.push(i18nMessage("noAttachmentsFeedback"));
+      }
+      return problems;
+    }
+
+    await browser.storage.local.set({ selectedTags });
+    const result = await sendAttachmentsToServer(
+      caseId,
+      username,
+      password,
+      serverAddress,
+      selectedMessage.id,
+      { notify: false },
+    );
+    // Vollständig ausgeschlossene Anhänge sind bei "both" gewollt, die Nachricht ist gespeichert
+    const excludedWithMessage =
+      saveMode === "both" && result.skippedReason === "allExcluded";
+    if (result.error && !excludedWithMessage) {
+      problems.push(i18nMessage("bundleSaveAttachmentsFailed", [result.error]));
+    }
+    if (result.failed.length > 0) {
+      problems.push(
+        i18nMessage("bundleSaveAttachmentsFailed", [
+          result.failed.map((entry) => entry.fileName).join(", "),
+        ]),
+      );
+    }
+  }
+  return problems;
 }
 
 async function logActivity(action, details) {

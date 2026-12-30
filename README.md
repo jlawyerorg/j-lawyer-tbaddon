@@ -71,6 +71,7 @@ Wichtig: Zugangsdaten werden lokal und unverschlüsselt in Thunderbird gespeiche
 4) Mehrere Nachrichten per Kontextmenü zuordnen
 - In der Nachrichtenliste mehrere E-Mails markieren
 - Rechtsklick → „Nachrichten an j-Lawyer senden…“
+- Die Akte wird vorgeschlagen, wenn alle markierten Nachrichten eindeutig zur selben Akte passen (Aktenzeichen im Betreff, Absender als Beteiligter); sonst über die Suche wählen
 - Akte/Ordner wählen, optional Tags setzen
 - „Speichern“, „Nur Nachricht“, „Nur Anhang“ oder „Nachricht und Anhang“ klicken; die Nachrichten werden nacheinander gespeichert
 
@@ -86,10 +87,10 @@ Wichtig: Zugangsdaten werden lokal und unverschlüsselt in Thunderbird gespeiche
 
 6) Arbeit im Verfassen-Fenster
 - Beim Schreiben einer E-Mail den Button der Erweiterung anklicken → eigenes Fenster rechts am Verfassen-Fenster (Größe wird gemerkt)
-- Die Akte wird wie im Posteingang vorgeschlagen: Aktenzeichen in Betreff und zitiertem Text, Beteiligte unter den Empfängern; ändern sich Empfänger oder Betreff, wird erneut gesucht (eine von Hand gewählte Akte bleibt erhalten)
-- Beteiligte der Akte per „An“, „CC“ oder „BCC“ übernehmen; erneuter Klick entfernt sie wieder, das aktuelle Feld ist hervorgehoben; „Empfänger zurücksetzen“ leert alle Empfängerfelder
+- Die Akte wird wie im Posteingang vorgeschlagen: Aktenzeichen in Betreff und zitiertem Text, Beteiligte unter den Empfängern; automatisch gewählt wird sie nur bei einem eindeutigen Treffer. Ändern sich Empfänger oder Betreff, wird erneut gesucht; gibt es dann keinen eindeutigen Treffer mehr, wird die automatische Zuordnung aufgehoben (eine von Hand gewählte Akte bleibt erhalten)
+- Beteiligte der Akte per „An“, „CC“ oder „BCC“ übernehmen; ein Klick auf ein anderes Feld verschiebt die eingetragene Adresse dorthin, erneuter Klick auf das aktuelle Feld entfernt sie, das aktuelle Feld ist hervorgehoben; „Empfänger zurücksetzen“ leert alle Empfängerfelder. Der Betreff wird nur über „Betreff setzen“ geändert
 - „Nach Senden speichern“: die E-Mail wird nach dem Versand in der Akte abgelegt
-- Rechtsklick auf den Button: E-Mail-Vorlagen mit Platzhaltern einfügen, Dokumente aus der Akte als Anhang hinzufügen
+- Rechtsklick auf den Button: E-Mail-Vorlagen mit Platzhaltern einfügen (Empfänger der Vorlage wie `{{MANDANT_EMAIL}}` werden mit den Adressen aller Beteiligten dieses Typs eingetragen), Dokumente aus der Akte als Anhang hinzufügen
 
 ## Hinweise und Sicherheit
 

@@ -18,7 +18,9 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>. */
 
 // Erkennung archivierter (abgelegter) Akten und Reaktivierung (#95)
 
-let activeCaseIdsPromise = null;
+// Archivstatus je Akte (Promise mit true/false, null wenn unbekannt), einmal pro Popup geladen
+const caseArchivedStateCache = new Map();
+const ARCHIVE_STATUS_PARALLEL_REQUESTS = 4;
 
 function buildCaseArchiveHeaders(loginData) {
   const headers = new Headers();
@@ -34,11 +36,10 @@ function isArchivedValue(archived) {
   return archived === true || archived === 1 || archived === "1";
 }
 
-// IDs aller aktiven Akten, einmal pro Popup geladen, um Suchtreffer als abgelegt zu markieren
-function loadActiveCaseIds(loginData) {
-  if (!activeCaseIdsPromise) {
-    activeCaseIdsPromise = fetch(
-      loginData.serverAddress + "/j-lawyer-io/rest/v1/cases/list/active",
+function loadCaseArchivedState(caseId, loginData) {
+  if (!caseArchivedStateCache.has(caseId)) {
+    const statePromise = fetch(
+      loginData.serverAddress + "/j-lawyer-io/rest/v1/cases/" + caseId,
       { method: "GET", headers: buildCaseArchiveHeaders(loginData) },
     )
       .then((response) => {
@@ -47,23 +48,51 @@ function loadActiveCaseIds(loginData) {
         }
         return response.json();
       })
-      .then((cases) => new Set(cases.map((item) => item.id)))
+      .then((caseData) => isArchivedValue(caseData.archived))
       .catch((error) => {
-        console.error("Aktive Akten konnten nicht geladen werden:", error);
-        activeCaseIdsPromise = null;
+        console.error("Archivstatus der Akte unbekannt:", caseId, error);
+        caseArchivedStateCache.delete(caseId);
         return null;
       });
+    caseArchivedStateCache.set(caseId, statePromise);
   }
-  return activeCaseIdsPromise;
+  return caseArchivedStateCache.get(caseId);
 }
 
-// Liefert für Suchtreffer true/false, oder null wenn der Status unbekannt ist
-async function isCaseArchivedInSearch(caseId, loginData) {
-  const activeCaseIds = await loadActiveCaseIds(loginData);
-  if (!activeCaseIds) {
-    return null;
+// Markiert angezeigte Suchtreffer nachträglich als abgelegt, damit die Treffer sofort erscheinen.
+// Geladen wird nur der Status der Treffer (statt aller aktiven Akten), höchstens wenige Anfragen
+// gleichzeitig; Treffer einer inzwischen ersetzten Liste werden übersprungen.
+async function markArchivedSearchResults(results, resultsListElement, loginData) {
+  const findResultElement = (caseId) =>
+    Array.from(resultsListElement.querySelectorAll(".resultItem")).find(
+      (element) => element.dataset.id === String(caseId),
+    );
+  const queue = [...results];
+
+  async function worker() {
+    while (queue.length > 0) {
+      const item = queue.shift();
+      if (!findResultElement(item.id)) {
+        continue;
+      }
+      const archived =
+        item.archived !== undefined && item.archived !== null
+          ? isArchivedValue(item.archived)
+          : await loadCaseArchivedState(item.id, loginData);
+      const element = findResultElement(item.id);
+      if (archived && element && !element.querySelector(".archivedBadge")) {
+        element.appendChild(createArchivedBadge());
+      }
+    }
   }
-  return !activeCaseIds.has(caseId);
+
+  try {
+    await Promise.all(
+      Array.from({ length: ARCHIVE_STATUS_PARALLEL_REQUESTS }, worker),
+    );
+  } catch (error) {
+    console.error("Fehler beim Markieren abgelegter Akten:", error);
+  }
 }
 
 async function reactivateCase(caseId, loginData) {
@@ -91,12 +120,7 @@ async function reactivateCase(caseId, loginData) {
     throw new Error("Server meldet die Akte weiterhin als abgelegt");
   }
 
-  if (activeCaseIdsPromise) {
-    const activeCaseIds = await activeCaseIdsPromise;
-    if (activeCaseIds) {
-      activeCaseIds.add(caseId);
-    }
-  }
+  caseArchivedStateCache.set(caseId, Promise.resolve(false));
   await logActivity("reactivateCase", {
     caseId,
     fileNumber: updatedCase.fileNumber,

@@ -379,6 +379,39 @@
   "searchError": {
     "message": "Search failed"
   },
+  "bundleSaveIncompleteFeedback": {
+    "message": "$FAILED$ of $TOTAL$ messages were not saved completely: $DETAILS$",
+    "placeholders": {
+      "failed": {
+        "content": "$1"
+      },
+      "total": {
+        "content": "$2"
+      },
+      "details": {
+        "content": "$3"
+      }
+    }
+  },
+  "bundleSaveMessageFailed": {
+    "message": "Message: $ERROR$",
+    "placeholders": {
+      "error": {
+        "content": "$1"
+      }
+    }
+  },
+  "bundleSaveAttachmentsFailed": {
+    "message": "Attachments: $ERROR$",
+    "placeholders": {
+      "error": {
+        "content": "$1"
+      }
+    }
+  },
+  "unknownError": {
+    "message": "Unknown error"
+  },
   "noAttachmentsFeedback": {
     "message": "No attachment available, the message does not contain attachments."
   },
@@ -408,6 +441,25 @@
   },
   "selectCaseFirstFeedback": {
     "message": "Please select a case first!"
+  },
+  "autoCaseSelectionClearedFeedback": {
+    "message": "No unique match anymore: the automatic case assignment was removed, the email will not be saved."
+  },
+  "templateRecipientsUnresolvedFeedback": {
+    "message": "Not added as recipient (no address or no party): $ITEMS$",
+    "placeholders": {
+      "items": {
+        "content": "$1"
+      }
+    }
+  },
+  "templateRecipientsErrorFeedback": {
+    "message": "Recipients of the template could not be determined: $ERROR$",
+    "placeholders": {
+      "error": {
+        "content": "$1"
+      }
+    }
   },
   "saveAfterSendFeedback": {
     "message": "Email will be saved to the case after sending"

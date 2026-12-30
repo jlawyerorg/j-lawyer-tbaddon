@@ -79,7 +79,7 @@ async function updateSaveAfterSendStateForComposeTab() {
     "serverAddress",
   ]);
 
-  await browser.runtime.sendMessage({
+  const response = await browser.runtime.sendMessage({
     type: "saveToCaseAfterSend",
     source: "popup_compose",
     caseId: currentSelectedCase.id,
@@ -91,7 +91,175 @@ async function updateSaveAfterSendStateForComposeTab() {
     serverAddress: loginData.serverAddress,
     currentSelectedCase: currentSelectedCase,
     composeTabId: composeTabId,
+    chosenManually: caseChosenManually,
   });
+  if (!response?.ok) {
+    throw new Error(response?.error || i18nMessage("unknownError"));
+  }
+}
+
+// Jede Aktenauswahl bekommt eine Nummer: endet eine ältere (z. B. automatische) Auswahl erst
+// nach einer neueren (z. B. manuellen), wird sie verworfen
+let caseSelectionSeq = 0;
+
+// Übernimmt eine Akte ins Popup und meldet sie dem Hintergrund; Rückmeldung erst nach erfolgreicher Übergabe
+async function applySelectedCase(caseData, loginData, options = {}) {
+  const selectionId = ++caseSelectionSeq;
+  const isStale = () => selectionId !== caseSelectionSeq;
+  const feedback = document.getElementById("feedback");
+  try {
+    const caseMetaData =
+      options.caseMetaData ||
+      (await getCaseMetaData(
+        caseData.id,
+        loginData.username,
+        loginData.password,
+        loginData.serverAddress,
+      ));
+    const folders = await getCaseFolders(
+      caseData.id,
+      loginData.username,
+      loginData.password,
+      loginData.serverAddress,
+    );
+    if (isStale()) {
+      return false;
+    }
+
+    // Der Ordnerbaum wird neu aufgebaut, ein Ordner der bisherigen Akte gilt nicht mehr
+    // (beim Wiederherstellen einer bestehenden Zuordnung bleibt deren Ordner)
+    selectedCaseFolderID = options.folderId || null;
+    currentSelectedCase = {
+      id: caseData.id,
+      name: caseData.name,
+      fileNumber: caseData.fileNumber,
+      reason: caseMetaData.reason,
+    };
+    caseFolders = folders;
+    displayTreeStructure(caseFolders);
+    if (selectedCaseFolderID) {
+      const folderElement = Array.from(
+        document.querySelectorAll(".treeItem"),
+      ).find((element) => element.dataset.folderId === String(selectedCaseFolderID));
+      if (folderElement) {
+        folderElement.classList.add("selectedItem");
+      } else {
+        selectedCaseFolderID = null;
+      }
+    }
+
+    const customizableLabel = document.getElementById("customizableLabel");
+    customizableLabel.textContent = options.labelText
+      ? options.labelText(currentSelectedCase, caseMetaData)
+      : `${caseData.fileNumber}: ${caseData.name} (${caseMetaData.reason || "?"} - ${caseMetaData.lawyer || "?"})`;
+    updateArchivedCaseNotice(caseData.id, caseMetaData.archived, loginData);
+
+    displayParties(caseData.id);
+
+    // "Betreff setzen"-Button einblenden, da eine Akte ausgewählt wurde
+    document.getElementById("setSubjectButton").style.display = "block";
+
+    await updateSaveAfterSendStateForComposeTab();
+    if (isStale()) {
+      return false;
+    }
+    feedback.textContent = i18nMessage("saveAfterSendFeedback");
+    feedback.style.color = "green";
+    return true;
+  } catch (error) {
+    console.error("Fehler beim Übernehmen der Akte:", error);
+    if (!isStale()) {
+      feedback.textContent = i18nMessage("errorPrefix", [error.message]);
+      feedback.style.color = "red";
+    }
+    return false;
+  }
+}
+
+// Zeigt die Zuordnung, die der Hintergrund für diesen Verfassen-Tab bereits hält; danach entscheidet die
+// Erkennung wie gewohnt (automatisch gewählt: darf aufgehoben werden, von Hand gewählt: bleibt)
+async function restoreComposeCaseState() {
+  try {
+    const tabs = await queryComposeTabs();
+    if (tabs.length === 0) {
+      return;
+    }
+    const response = await browser.runtime.sendMessage({
+      type: "getComposeCaseState",
+      source: "popup_compose",
+      composeTabId: tabs[0].id,
+    });
+    const state = response?.state;
+    if (!state?.caseData?.id) {
+      return;
+    }
+    console.log("Bestehende Aktenzuordnung wird übernommen:", state);
+    caseChosenManually = state.chosenManually;
+
+    const tagsSelect = document.getElementById("tagsSelect");
+    for (const option of tagsSelect.options) {
+      option.selected = state.selectedTags.includes(option.value);
+    }
+
+    const loginData = await browser.storage.local.get([
+      "username",
+      "password",
+      "serverAddress",
+    ]);
+    const caseMetaData = await getCaseMetaData(
+      state.caseData.id,
+      loginData.username,
+      loginData.password,
+      loginData.serverAddress,
+    );
+    await applySelectedCase(
+      {
+        id: state.caseData.id,
+        name: state.caseData.name || caseMetaData.name,
+        fileNumber: state.caseData.fileNumber || caseMetaData.fileNumber,
+      },
+      loginData,
+      { caseMetaData, folderId: state.selectedCaseFolderID },
+    );
+  } catch (error) {
+    console.error("Bestehende Aktenzuordnung konnte nicht übernommen werden:", error);
+    const feedback = document.getElementById("feedback");
+    feedback.textContent = i18nMessage("errorPrefix", [error.message]);
+    feedback.style.color = "red";
+  }
+}
+
+// Hebt eine automatisch gewählte Akte auf, wenn die erneute Erkennung keinen eindeutigen Treffer mehr liefert
+async function clearAutoSelectedCase(tabId) {
+  caseSelectionSeq++;
+  currentSelectedCase = null;
+  selectedCaseFolderID = null;
+  caseFolders = {};
+
+  const customizableLabel = document.getElementById("customizableLabel");
+  customizableLabel.textContent = i18nMessage("noSuggestion");
+  updateArchivedCaseNotice(null, false, null);
+
+  const foldersHeading = document.createElement("h3");
+  foldersHeading.textContent = i18nMessage("foldersHeading");
+  document.getElementById("treeContainer").replaceChildren(foldersHeading);
+  document.getElementById("partiesList").replaceChildren();
+  document
+    .querySelectorAll(".suggestionItem.selected")
+    .forEach((el) => el.classList.remove("selected"));
+
+  const response = await browser.runtime.sendMessage({
+    type: "clearSaveToCaseAfterSend",
+    source: "popup_compose",
+    composeTabId: tabId,
+  });
+  if (!response?.ok) {
+    throw new Error(response?.error || i18nMessage("unknownError"));
+  }
+
+  const feedback = document.getElementById("feedback");
+  feedback.textContent = i18nMessage("autoCaseSelectionClearedFeedback");
+  feedback.style.color = "orange";
 }
 
 // Ersetzt Platzhalter im Betreff-Template mit Akten-Daten
@@ -139,6 +307,9 @@ document.addEventListener("DOMContentLoaded", async function () {
   await ensureStoredServerPermission(feedback);
 
   await fillTagsList();
+
+  // Bestehende Zuordnung dieses Verfassen-Tabs übernehmen (Popup wurde geschlossen und neu geöffnet)
+  await restoreComposeCaseState();
 
   // Automatisch nach Aktenzeichen im Betreff suchen
   await findFileNumberInComposeMessage();
@@ -266,7 +437,7 @@ document.addEventListener("DOMContentLoaded", async function () {
         }
       }
 
-      await browser.runtime.sendMessage({
+      const response = await browser.runtime.sendMessage({
         type: "saveToCaseAfterSend",
         source: "popup_compose",
         caseId: currentSelectedCase.id,
@@ -279,7 +450,15 @@ document.addEventListener("DOMContentLoaded", async function () {
         currentSelectedCase: currentSelectedCase,
         customFilename: customFilename,
         composeTabId: composeTabId,
+        chosenManually: caseChosenManually,
       });
+      if (!response?.ok) {
+        feedback.textContent = i18nMessage("errorPrefix", [
+          response?.error || i18nMessage("unknownError"),
+        ]);
+        feedback.style.color = "red";
+        return;
+      }
 
       // Optional (Einstellungen): Fenster schließen, die Speicherung nach dem Senden liegt im Hintergrund-Skript
       if (settings.closeComposePopupAfterSaveClick) {
@@ -328,6 +507,12 @@ browser.runtime.onMessage.addListener((message) => {
   } else if (message.type === "error") {
     feedback.textContent = i18nMessage("errorPrefix", [message.content]);
     feedback.style.color = "red";
+  } else if (
+    message.type === "composeWarning" &&
+    message.composeTabId === composeTabIdFromUrl
+  ) {
+    feedback.textContent = message.content;
+    feedback.style.color = "orange";
   } else if (message.type === "updateStatus") {
     const updateIndicator = document.getElementById("updateIndicator");
     if (updateIndicator) {
@@ -567,11 +752,7 @@ async function searchCases(query) {
       return;
     }
 
-    const archivedStates = await Promise.all(
-      results.map((item) => isCaseArchivedInSearch(item.id, loginData)),
-    );
-
-    results.forEach((item, index) => {
+    results.forEach((item) => {
       const div = document.createElement("div");
       div.className = "resultItem";
       div.setAttribute("data-id", item.id);
@@ -584,98 +765,37 @@ async function searchCases(query) {
       if (item.reason) {
         div.textContent += ` - ${item.reason}`;
       }
-      if (archivedStates[index]) {
-        div.appendChild(createArchivedBadge());
-      }
       resultsListElement.appendChild(div);
     });
+    // Abgelegte Akten nachträglich markieren, die Treffer sind schon sichtbar
+    markArchivedSearchResults(results, resultsListElement, loginData);
 
     // Event-Handler für Suchergebnisse
     document.querySelectorAll(".resultItem").forEach((item) => {
       item.addEventListener("click", async function () {
         caseChosenManually = true;
-        // Setze die ausgewählte Akte basierend auf dem Klick
-        const caseId = this.getAttribute("data-id");
-        const caseName = this.getAttribute("data-name");
-        const caseFileNumber = this.getAttribute("data-file-number");
-
-        console.log("Ausgewählter Fall - ID:", caseId);
-        console.log("Ausgewählter Fall - Name:", caseName);
-        console.log("Ausgewählter Fall - Aktenzeichen:", caseFileNumber);
-
-        currentSelectedCase = {
-          id: caseId,
-          name: caseName,
-          fileNumber: caseFileNumber,
+        const caseData = {
+          id: this.getAttribute("data-id"),
+          name: this.getAttribute("data-name"),
+          fileNumber: this.getAttribute("data-file-number"),
         };
+        console.log("Ausgewählter Fall:", caseData);
+
+        // Blende die Ergebnissliste aus
+        document.getElementById("resultsList").style.display = "none";
+        document
+          .querySelectorAll(".suggestionItem.selected")
+          .forEach((el) => el.classList.remove("selected"));
 
         const loginData = await browser.storage.local.get([
           "username",
           "password",
           "serverAddress",
         ]);
-
-        // Hole die Metadaten des Falls, einschließlich `reason`
-        const caseMetaData = await getCaseMetaData(
-          currentSelectedCase.id,
-          loginData.username,
-          loginData.password,
-          loginData.serverAddress,
-        );
-
-        // Aktualisiere die `currentSelectedCase` mit dem `reason`
-        currentSelectedCase.reason = caseMetaData.reason;
-
-        // Lade die Ordner des ausgewählten Falls und aktualisiere die Struktur
-        caseFolders = await getCaseFolders(
-          currentSelectedCase.id,
-          loginData.username,
-          loginData.password,
-          loginData.serverAddress,
-        );
-        displayTreeStructure(caseFolders);
-
-        // Aktualisiere das Label mit den Falldetails, einschließlich `reason`, falls vorhanden
-        const customizableLabel = document.getElementById("customizableLabel");
-        customizableLabel.textContent = `${currentSelectedCase.fileNumber}: ${currentSelectedCase.name} - ${currentSelectedCase.reason || i18nMessage("noReasonGiven")}`;
-        updateArchivedCaseNotice(
-          currentSelectedCase.id,
-          caseMetaData.archived,
-          loginData,
-        );
-
-        // Beteiligte anzeigen
-        displayParties(currentSelectedCase.id);
-
-        // "Betreff setzen"-Button einblenden, da eine Akte ausgewählt wurde
-        document.getElementById("setSubjectButton").style.display = "block";
-
-        // Führe die Aktion aus, die sonst der Button ausgelöst hätte
-        browser.storage.local
-          .get(["username", "password", "serverAddress"])
-          .then((result) => {
-            browser.runtime.sendMessage({
-              type: "saveToCaseAfterSend",
-              source: "popup_compose",
-              caseId: currentSelectedCase.id,
-              content: currentSelectedCase.fileNumber,
-              selectedCaseFolderID: selectedCaseFolderID,
-              selectedTags: getSelectedTagsForCompose(),
-              username: result.username,
-              password: result.password,
-              serverAddress: result.serverAddress,
-              currentSelectedCase: currentSelectedCase,
-              composeTabId: tabId,
-            });
-
-            // Setze Feedback-Text und -Farbe
-            const feedback = document.getElementById("feedback");
-            feedback.textContent = i18nMessage("saveAfterSendFeedback");
-            feedback.style.color = "green";
-          });
-
-        // Blende die Ergebnissliste aus
-        document.getElementById("resultsList").style.display = "none";
+        await applySelectedCase(caseData, loginData, {
+          labelText: (selectedCase) =>
+            `${selectedCase.fileNumber}: ${selectedCase.name} - ${selectedCase.reason || i18nMessage("noReasonGiven")}`,
+        });
       });
     });
   } catch (error) {
@@ -914,7 +1034,10 @@ function findRecipientField(recipientLists, emails) {
   return null;
 }
 
-// Erneuter Klick auf das aktuelle Feld entfernt den Beteiligten, ein anderes Feld verschiebt ihn dorthin
+// Erneuter Klick auf das aktuelle Feld entfernt den Beteiligten, ein anderes Feld verschiebt ihn dorthin.
+// Beim Verschieben bleiben die tatsächlich eingetragenen Adressen erhalten (z. B. die private statt der
+// Hauptadresse), Adressen des Beteiligten in weiteren Feldern bleiben unverändert. Der Betreff wird nur
+// über "Betreff setzen" geändert (#111).
 async function toggleRecipient(party, field) {
   const feedback = document.getElementById("feedback");
   try {
@@ -925,34 +1048,39 @@ async function toggleRecipient(party, field) {
     const composeDetails = await browser.compose.getComposeDetails(tabId);
     const recipientLists = getRecipientLists(composeDetails);
     const currentField = findRecipientField(recipientLists, party.emails);
+    const isPartyRecipient = (r) => party.emails.includes(getRecipientEmail(r));
 
-    for (const listField of RECIPIENT_FIELDS) {
-      recipientLists[listField] = recipientLists[listField].filter(
-        (r) => !party.emails.includes(getRecipientEmail(r)),
-      );
-    }
-
-    const updateDetails = { ...recipientLists };
     const fieldLabel = i18nMessage(`recipientField_${field}`);
     let message;
     if (currentField === field) {
+      for (const listField of RECIPIENT_FIELDS) {
+        recipientLists[listField] = recipientLists[listField].filter(
+          (r) => !isPartyRecipient(r),
+        );
+      }
       message = i18nMessage("recipientRemovedFeedback", [party.displayName]);
     } else {
-      recipientLists[field].push(`${party.displayName} <${party.email}>`);
+      if (currentField) {
+        const movingRecipients =
+          recipientLists[currentField].filter(isPartyRecipient);
+        recipientLists[currentField] = recipientLists[currentField].filter(
+          (r) => !isPartyRecipient(r),
+        );
+        for (const recipient of movingRecipients) {
+          const email = getRecipientEmail(recipient);
+          if (!recipientLists[field].some((r) => getRecipientEmail(r) === email)) {
+            recipientLists[field].push(recipient);
+          }
+        }
+      } else {
+        recipientLists[field].push(`${party.displayName} <${party.email}>`);
+      }
       message = i18nMessage("recipientAddedFeedback", [
         `${fieldLabel}: ${party.displayName}`,
       ]);
-
-      // Zeichen des Beteiligten zum Betreff hinzufügen, falls noch nicht enthalten
-      const subject = composeDetails.subject || "";
-      if (party.reference && !subject.includes(party.reference)) {
-        updateDetails.subject = subject.trim()
-          ? `${subject.trim()} (Zeichen: ${party.reference})`
-          : `Zeichen: ${party.reference}`;
-      }
     }
 
-    await browser.compose.setComposeDetails(tabId, updateDetails);
+    await browser.compose.setComposeDetails(tabId, recipientLists);
     await refreshRecipientHighlights();
 
     feedback.textContent = message;
@@ -1069,6 +1197,11 @@ async function displayParties(caseId) {
       loginData.serverAddress,
     );
 
+    // Inzwischen wurde eine andere Akte gewählt oder die Auswahl aufgehoben
+    if (String(currentSelectedCase?.id) !== String(caseId)) {
+      return;
+    }
+
     // Container für die Beteiligten leeren
     const partiesListElement = document.getElementById("partiesList");
     partiesListElement.replaceChildren();
@@ -1114,6 +1247,10 @@ async function displayParties(caseId) {
           );
         }
       }
+    }
+
+    if (String(currentSelectedCase?.id) !== String(caseId)) {
+      return;
     }
 
     // Beteiligte alphabetisch nach Namen sortieren
@@ -1201,6 +1338,7 @@ function createTreeElement(obj) {
 
   const element = document.createElement("div");
   element.className = "treeItem";
+  element.dataset.folderId = obj.id;
   element.textContent = obj.name;
   element.style.paddingLeft = "20px";
   element.style.cursor = "pointer";
@@ -1512,109 +1650,35 @@ async function updateData(feedback, progressBar) {
 }
 
 // Funktion: Wählt einen Vorschlag aus und lädt den Case
-async function selectSuggestion(match, loginData, tabId) {
+async function selectSuggestion(match, loginData) {
   const item = match.item;
-
-  console.log("Vorschlag gewählt - ID: " + item.id);
-  console.log("Vorschlag gewählt - Name: " + item.name);
+  console.log("Vorschlag gewählt - ID: " + item.id + ", Name: " + item.name);
   console.log(
     "Match Score: " + match.score + ", Confidence: " + match.confidence + "%",
   );
-
-  currentSelectedCase = {
-    id: item.id,
-    name: item.name,
-    fileNumber: item.fileNumber,
-  };
-
-  // Lade Case-Details (metadata bereits vorhanden wenn aus displaySuggestions)
-  let caseMetaData;
-  if (match.metadata) {
-    caseMetaData = match.metadata;
-  } else {
-    caseMetaData = await getCaseMetaData(
-      item.id,
-      loginData.username,
-      loginData.password,
-      loginData.serverAddress,
-    );
-  }
-  console.log("caseMetaData:", caseMetaData);
-
-  // Aktualisiere den currentSelectedCase mit dem reason
-  currentSelectedCase.reason = caseMetaData.reason;
-
-  // Ordner des Cases laden
-  caseFolders = await getCaseFolders(
-    item.id,
-    loginData.username,
-    loginData.password,
-    loginData.serverAddress,
+  return applySelectedCase(
+    { id: item.id, name: item.name, fileNumber: item.fileNumber },
+    loginData,
+    // metadata ist vorhanden, wenn der Vorschlag aus displaySuggestions kommt
+    { caseMetaData: match.metadata },
   );
-  displayTreeStructure(caseFolders);
-
-  // Beteiligte anzeigen
-  displayParties(item.id);
-
-  // Label aktualisieren
-  const customizableLabel = document.getElementById("customizableLabel");
-  if (customizableLabel) {
-    customizableLabel.textContent = `${item.fileNumber}: ${item.name} (${caseMetaData.reason || "?"} - ${caseMetaData.lawyer || "?"})`;
-  }
-  updateArchivedCaseNotice(item.id, caseMetaData.archived, loginData);
-
-  // Automatisch Speichern nach Senden aktivieren
-  browser.runtime.sendMessage({
-    type: "saveToCaseAfterSend",
-    source: "popup_compose",
-    caseId: currentSelectedCase.id,
-    content: currentSelectedCase.fileNumber,
-    selectedCaseFolderID: selectedCaseFolderID,
-    selectedTags: getSelectedTagsForCompose(),
-    username: loginData.username,
-    password: loginData.password,
-    serverAddress: loginData.serverAddress,
-    currentSelectedCase: currentSelectedCase,
-    composeTabId: tabId,
-  });
-
-  // "Betreff setzen"-Button einblenden, da eine Akte ausgewählt wurde
-  const setSubjectButton = document.getElementById("setSubjectButton");
-  if (setSubjectButton) {
-    setSubjectButton.style.display = "block";
-  }
-
-  // Feedback anzeigen
-  const feedback = document.getElementById("feedback");
-  feedback.textContent = i18nMessage("saveAfterSendFeedback");
-  feedback.style.color = "green";
-
-  return {
-    id: item.id,
-    name: item.name,
-    fileNumber: item.fileNumber,
-    reason: caseMetaData.reason,
-  };
 }
 
 // Funktion: Zeigt Top-N Vorschläge im UI an
-async function displaySuggestions(matches, loginData, tabId) {
+// Gibt false zurück, wenn isStale() während des Ladens true wurde (neuere Erkennung läuft)
+async function displaySuggestions(matches, loginData, isStale = () => false) {
   const suggestionsContainer = document.getElementById("suggestionsContainer");
   const suggestionsList = document.getElementById("suggestionsList");
 
-  // Clear existing suggestions
-  suggestionsList.replaceChildren();
-
   if (!matches || matches.length === 0) {
+    suggestionsList.replaceChildren();
     suggestionsContainer.style.display = "block";
     const noMatch = document.createElement("div");
     noMatch.className = "suggestionItem noMatch";
     noMatch.textContent = i18nMessage("noSuggestionsFound");
     suggestionsList.appendChild(noMatch);
-    return;
+    return true;
   }
-
-  suggestionsContainer.style.display = "block";
 
   // Lade Metadata für alle Vorschläge parallel
   console.log("Lade Metadata für Top-3 Vorschläge...");
@@ -1634,12 +1698,25 @@ async function displaySuggestions(matches, loginData, tabId) {
   );
 
   const metadataResults = await Promise.all(metadataPromises);
+  if (isStale()) {
+    return false;
+  }
+
+  suggestionsList.replaceChildren();
+  suggestionsContainer.style.display = "block";
+  const selectedCaseId = currentSelectedCase
+    ? String(currentSelectedCase.id)
+    : null;
 
   matches.forEach((match, index) => {
     const item = match.item;
     const metadata = metadataResults[index];
     const div = document.createElement("div");
     div.className = "suggestionItem";
+    div.dataset.caseId = item.id;
+    if (String(item.id) === selectedCaseId) {
+      div.classList.add("selected");
+    }
 
     // Confidence-Badge mit Farbe
     let confidenceClass = "confidence-low";
@@ -1673,11 +1750,9 @@ async function displaySuggestions(matches, loginData, tabId) {
     match.metadata = metadata;
 
     // Click-Handler
-    div.addEventListener("click", async function (event) {
-      // Echte Klicks (nicht die automatische Auswahl) schützen die Wahl vor erneuter Erkennung
-      if (event.isTrusted) {
-        caseChosenManually = true;
-      }
+    div.addEventListener("click", async function () {
+      // Eine von Hand gewählte Akte wird von der erneuten Erkennung nicht mehr geändert
+      caseChosenManually = true;
       // Entferne vorherige Selektion
       document
         .querySelectorAll(".suggestionItem")
@@ -1686,25 +1761,33 @@ async function displaySuggestions(matches, loginData, tabId) {
       div.classList.add("selected");
 
       // Lade Case (metadata bereits vorhanden)
-      await selectSuggestion(match, loginData, tabId);
+      await selectSuggestion(match, loginData);
     });
 
     suggestionsList.appendChild(div);
   });
+  return true;
+}
 
-  // Auto-select first suggestion if confidence >= 85%
-  if (matches.length > 0 && matches[0].confidence >= 85) {
-    console.log("Auto-selecting top suggestion (confidence >= 85%)");
-    setTimeout(() => {
-      suggestionsList.firstChild.click();
-    }, 100);
+// Automatisch gewählt wird nur ein eindeutiger Treffer: ab 85 % und kein zweiter Treffer ebenso sicher
+const AUTO_SELECT_CONFIDENCE = 85;
+
+function getUniqueAutoSelectMatch(matches) {
+  if (!matches || matches.length === 0) {
+    return null;
   }
+  const confident = matches.filter(
+    (match) => match.confidence >= AUTO_SELECT_CONFIDENCE,
+  );
+  return confident.length === 1 ? confident[0] : null;
 }
 
 // Erneute Erkennung, wenn sich Empfänger (An/CC) oder Betreff nach dem Öffnen ändern
 let lastDetectionSignature = null;
 let pendingDetectionSignature = null;
 let caseChosenManually = false;
+// Nummer der laufenden Erkennung: Ergebnisse älterer Erkennungen werden verworfen
+let detectionSeq = 0;
 
 function getDetectionSignature(composeDetails) {
   const recipientLists = getRecipientLists(composeDetails);
@@ -1752,6 +1835,7 @@ async function findFileNumberInComposeMessage() {
     }
 
     const tabId = tabs[0].id;
+    const detectionId = ++detectionSeq;
     console.log("Aktive Tab-ID:", tabId);
 
     // Compose-Details aus dem aktiven Tab abrufen
@@ -1792,8 +1876,51 @@ async function findFileNumberInComposeMessage() {
       loginData,
     );
 
+    // Eine neuere Erkennung ist schon unterwegs
+    const isStale = () => detectionId !== detectionSeq;
+    if (isStale()) {
+      return null;
+    }
+
     // Zeige Vorschläge im UI
-    await displaySuggestions(topMatches, loginData, tabId);
+    if (!(await displaySuggestions(topMatches, loginData, isStale))) {
+      return null;
+    }
+
+    // Eine zwischenzeitlich von Hand gewählte Akte bleibt, auch wenn diese Erkennung erst danach fertig wird
+    if (!caseChosenManually) {
+      const autoMatch = getUniqueAutoSelectMatch(topMatches);
+      if (autoMatch && String(autoMatch.item.id) === String(currentSelectedCase?.id)) {
+        // Bereits gewählt: nicht neu laden, sonst ginge die Ordnerauswahl in der Anzeige verloren
+        console.log("Eindeutiger Treffer ist bereits ausgewählt");
+      } else if (autoMatch) {
+        console.log("Automatische Auswahl des eindeutigen Treffers:", autoMatch);
+        document
+          .querySelectorAll(".suggestionItem")
+          .forEach((el) =>
+            el.classList.toggle(
+              "selected",
+              el.dataset.caseId === String(autoMatch.item.id),
+            ),
+          );
+        await selectSuggestion(autoMatch, loginData);
+      } else if (currentSelectedCase) {
+        console.log(
+          "Kein eindeutiger Treffer mehr, automatische Aktenzuordnung wird aufgehoben",
+        );
+        try {
+          await clearAutoSelectedCase(tabId);
+        } catch (error) {
+          console.error("Fehler beim Aufheben der Aktenzuordnung:", error);
+          const feedback = document.getElementById("feedback");
+          feedback.textContent = i18nMessage("errorPrefix", [error.message]);
+          feedback.style.color = "red";
+        }
+      } else {
+        // Eine noch laufende automatische Auswahl aus einer früheren Erkennung verwerfen
+        caseSelectionSeq++;
+      }
+    }
 
     // Gib Top-Match zurück (für Kompatibilität)
     if (topMatches.length > 0) {

@@ -379,6 +379,39 @@
   "searchError": {
     "message": "Fehler bei der Suche"
   },
+  "bundleSaveIncompleteFeedback": {
+    "message": "$FAILED$ von $TOTAL$ Nachrichten nicht vollständig gespeichert: $DETAILS$",
+    "placeholders": {
+      "failed": {
+        "content": "$1"
+      },
+      "total": {
+        "content": "$2"
+      },
+      "details": {
+        "content": "$3"
+      }
+    }
+  },
+  "bundleSaveMessageFailed": {
+    "message": "Nachricht: $ERROR$",
+    "placeholders": {
+      "error": {
+        "content": "$1"
+      }
+    }
+  },
+  "bundleSaveAttachmentsFailed": {
+    "message": "Anhänge: $ERROR$",
+    "placeholders": {
+      "error": {
+        "content": "$1"
+      }
+    }
+  },
+  "unknownError": {
+    "message": "Unbekannter Fehler"
+  },
   "noAttachmentsFeedback": {
     "message": "Kein Anhang verfügbar, die Nachricht enthält keine Anhänge."
   },
@@ -408,6 +441,25 @@
   },
   "selectCaseFirstFeedback": {
     "message": "Bitte zuerst eine Akte auswählen!"
+  },
+  "autoCaseSelectionClearedFeedback": {
+    "message": "Kein eindeutiger Treffer mehr: Die automatische Aktenzuordnung wurde aufgehoben, die E-Mail wird nicht gespeichert."
+  },
+  "templateRecipientsUnresolvedFeedback": {
+    "message": "Nicht als Empfänger eingetragen (keine Adresse oder kein Beteiligter): $ITEMS$",
+    "placeholders": {
+      "items": {
+        "content": "$1"
+      }
+    }
+  },
+  "templateRecipientsErrorFeedback": {
+    "message": "Empfänger der Vorlage konnten nicht ermittelt werden: $ERROR$",
+    "placeholders": {
+      "error": {
+        "content": "$1"
+      }
+    }
   },
   "saveAfterSendFeedback": {
     "message": "E-Mail wird nach dem Senden in der Akte gespeichert"

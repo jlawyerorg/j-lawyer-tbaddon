@@ -69,10 +69,11 @@ This project has no build system or package manager. All JavaScript is vanilla a
    - Storage-based communication with background scripts
 
 8. **Shared helpers** (loaded by the pages that need them, see `<script>` tags and `manifest.json`)
-   - `case-suggestions.js` - `collectCaseSuggestions()`: shared case detection for inbox and compose popup (file number patterns in subject/text, full subject search, case parties by email address; all requests in parallel; a file number in the subject takes precedence over address-based suggestions)
+   - `case-suggestions.js` - `collectCaseSuggestions()`: shared case detection for inbox, compose popup and bulk save dialog (file number patterns in subject/text, full subject search, case parties by email address; all requests in parallel; a file number in the subject takes precedence over address-based suggestions)
    - `sender-case-lookup.js` - `findCasesByContactEmail()`: exact email match via `/v8/contacts/page?q=` (incl. emailHome/emailMisc), then `/v5/contacts/{id}/cases`
-   - `case-archive.js` - archived case detection (`/v1/cases/list/active`), "(archived)" badge, reactivation via `/v2/cases/{id}` + `PUT /v2/cases/update`
+   - `case-archive.js` - archived case detection (status of the displayed search results only, via `/v1/cases/{id}`, loaded after the results are shown), "(archived)" badge, reactivation via `/v2/cases/{id}` + `PUT /v2/cases/update`
    - `attachment-filter.js` - excludes small images / file extensions when saving attachments separately (background and popup)
+   - `template-recipients.js` - recipients of email templates (background): the server does not replace placeholders in to/cc/bcc, so `{{<PREFIX>_EMAIL}}` is resolved to all parties of the case whose party type has that placeholder (`/v1/cases/party/types`, `/v1/cases/{id}/parties`, `/v2/contacts/{id}`) and merged into the existing recipients
 
 ### UI Components
 
@@ -127,6 +128,8 @@ Uses `browser.storage.local` for caching:
 - `excludeSmallImages`, `excludeSmallImagesMaxKb`, `excludedExtensions` - Attachment exclusion settings
 - `closeComposePopupAfterSaveClick` - Close the compose popup after "Save after sending"
 - `popupWindowSize`, `composePopupWindowSize`, `bundleSaveWindowSize` - Remembered window sizes
+- `composeCaseContexts` - Case, documents and folder tree per compose tab (for the compose context menu)
+- `composeMenuIdsCreated` - IDs of the compose menu entries (to remove them after the background script was suspended)
 
 ## Key Workflows
 
@@ -151,16 +154,20 @@ Uses `browser.storage.local` for caching:
 ### 3. Compose Window Integration
 - User composes email → clicks compose action → popup_compose.html opens as own window
 - Case detection via `collectCaseSuggestions()` (subject, quoted body, To/CC addresses); re-runs every 2 s when To/CC or subject changed and stayed stable, unless the user picked a case manually
-- Parties list: To/CC/BCC toggle buttons, highlight of the current field (matched against all contact addresses), "reset recipients"
+- Auto-selection only for a unique match (exactly one suggestion ≥ 85 %); if a re-run finds none, the automatic assignment is cleared (`clearSaveToCaseAfterSend`). Case selection goes through `applySelectedCase()` (resets the folder, reports success only after the background confirmed)
+- A reopened popup first takes over the assignment the background holds for its compose tab (`getComposeCaseState`: case, folder, tags, `chosenManually`), so display and save after sending stay in step
+- Templates/documents in the compose_action context menu use the case of the tab the menu was opened in (`composeCaseContexts`, menu rebuilt in `menus.onShown`)
+- Parties list: To/CC/BCC toggle buttons (moving keeps the address actually entered, the subject is not changed), highlight of the current field (matched against all contact addresses), "reset recipients"
 - Context menu provides:
-  - Insert email template (with placeholder substitution)
+  - Insert email template (with placeholder substitution; recipients from the template, e.g. `{{MANDANT_EMAIL}}` → all clients, are added to To/CC/BCC)
   - Attach document from case (hierarchical folder menu)
 - After sending, email optionally saved to case
 
 ### 4. Bulk Message Processing
 - Select multiple messages in list
 - Right-click → "Nachrichten an j-Lawyer senden..."
-- Save mode per button (`saveMode`: full, messageOnly, attachmentsOnly, both), handled sequentially in `saveSelectedMessagesToCase()` (background_menu.js)
+- Save mode per button (`saveMode`: full, messageOnly, attachmentsOnly, both), handled sequentially in `saveSelectedMessagesToCase()` (background_menu.js); results are collected per message and reported once at the end (upload functions called with `{ notify: false }`)
+- Case suggestion: the dialog asks the background for the selected messages (`getBundleSaveMessages`) and pre-selects a case if every message (max. 10) has exactly one match ≥ 85 % and all point to the same case (subject + sender via `collectCaseSuggestions()`)
 - Select case, folder, tags once
 - All selected messages processed sequentially
 
