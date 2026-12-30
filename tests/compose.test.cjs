@@ -3,68 +3,24 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const vm = require("node:vm");
-const fs = require("node:fs");
-const path = require("node:path");
-const read = (file) => fs.readFileSync(path.join(__dirname, "..", file), "utf8");
-const manifest = JSON.parse(read("manifest.json"));
+const { background, storage, create, run } = require("./helpers.cjs");
 
-function storage(values = {}) {
-  return {
-    async get(keys) {
-      return structuredClone(Object.fromEntries([keys].flat().filter((k) => k in values)
-        .map((k) => [k, values[k]])));
-    },
-    async set(entries) { Object.assign(values, structuredClone(entries)); },
-    async remove(keys) { for (const key of [keys].flat()) delete values[key]; },
-  };
-}
-
-function boot(session = storage()) {
-  const event = () => {
-    const listeners = [];
-    return {
-      addListener: (fn) => listeners.push(fn),
-      fire: (...args) => Promise.all(listeners.map((fn) => fn(...args))),
-    };
-  };
-  const calls = [], windows = [], edits = [];
-  const noop = async () => {};
-  const browser = {
-    i18n: { getMessage: (name) => name },
-    storage: { local: storage({ serverAddress: "https://example.invalid" }), session, onChanged: event() },
-    runtime: {
-      onMessage: event(), onInstalled: event(), onStartup: event(),
-      getURL: (file) => `moz-extension://test/${file}`, sendMessage: noop,
-    },
-    menus: { onClicked: event(), onShown: event(), create: noop, refresh: noop, remove: noop },
-    messageDisplayAction: { onClicked: event() },
-    messageDisplay: { onMessageDisplayed: event() },
-    browserAction: { onClicked: event() },
-    composeAction: { onClicked: event() },
-    windows: { onRemoved: event(), create: async (w) => windows.push(w) },
-    tabs: { onRemoved: event() },
-    compose: {
-      onBeforeSend: event(), onAfterSend: event(),
-      getComposeDetails: async () => ({ subject: "Draft", to: ["old@example.org"] }),
-      setComposeDetails: async (id, details) => edits.push([id, details]),
-    },
-    messages: { getRaw: async (id) => `message-${id}` },
-  };
-  const ctx = vm.createContext({
-    browser, messenger: browser, btoa, Headers, crypto,
-    console: { ...console, log() {} },
-    fetch: async (url, opts) => {
-      const body = JSON.parse(opts.body);
-      calls.push({ url, body });
-      return { ok: true, json: async () => ({ id: `doc-${body.caseId}` }), text: async () => "" };
+function boot(t, session) {
+  const env = background(t, {
+    session,
+    messages: [1, 2, 7].map((id) => ({ id, tags: [] })),
+    tags: [{ key: "veraktet", tag: "veraktet" }],
+    routes: {
+      [`PUT ${create}`]: ({ body }) => ({ id: `doc-${body.caseId}` }),
+      "PUT /v1/cases/document/update": {},
+      "PUT /v5/cases/documents/doc-case-1/tags": {},
+      "PUT /v5/cases/documents/doc-case-2/tags": {},
+      "PUT /v5/cases/documents/doc-B/tags": {},
     },
   });
-  for (const file of [...manifest.background.scripts, "case-suggestions.js"]) {
-    vm.runInContext(read(file), ctx, { filename: file });
-  }
-  Object.assign(ctx, {
-    messageToBase64: async (raw) => raw, addTagToMessage: noop, loadComposeCaseDocuments: noop,
-  });
+  const { ctx, browser } = env;
+  // Keep the send/restart tests independent of asynchronous menu downloads.
+  ctx.loadComposeCaseDocuments = async () => {};
   const save = async (id, data = {}) => {
     const [result] = await browser.runtime.onMessage.fire({
       source: "popup_compose", type: "saveToCaseAfterSend", composeTabId: id,
@@ -73,35 +29,35 @@ function boot(session = storage()) {
     });
     assert.equal(result.ok, true);
   };
-  return { ctx, browser, save, calls, windows, edits };
+  return { ...env, save };
 }
 
-test("parallel sends keep folders, filenames and tags after event page restarts", async () => {
+test("parallel sends keep folders, filenames and tags after event page restarts", async (t) => {
   const session = storage();
-  const first = boot(session);
+  const first = boot(t, session);
   await Promise.all([first.save(1, { customFilename: "custom" }), first.save(2)]);
-  const second = boot(session);
+  const second = boot(t, session);
   await second.save(1, { selectedCaseFolderID: "new" });
   for (const id of [1, 2]) {
     await second.browser.compose.onBeforeSend.fire({ id }, {});
     await second.browser.tabs.onRemoved.fire(id);
   }
-  const { browser, calls } = boot(session);
+  const { browser, calls } = boot(t, session);
   await Promise.all([1, 2].map((id) =>
     browser.compose.onAfterSend.fire({ id }, { messages: [{ id, subject: "test" }] })));
   for (const id of [1, 2]) {
     const folder = id === 1 ? "new" : "folder-2";
     const upload = calls.find(({ body }) => body.caseId === `case-${id}`).body;
     assert.equal(upload.folderId, folder);
-    assert.equal(upload.base64content, `message-${id}`);
+    assert.equal(atob(upload.base64content), `message-${id}`);
     if (id === 1) assert.equal(upload.fileName, "custom.eml");
     assert.ok(calls.some(({ body }) => body.id === `doc-case-${id}` && body.folderId === folder));
     assert.ok(calls.some(({ url, body }) => url.endsWith(`/doc-case-${id}/tags`) && body.name === `tag-${id}`));
   }
 });
 
-test("stale automatic match stops sending; manual selection and retry work", async () => {
-  const { ctx, save, browser, calls, windows } = boot();
+test("stale automatic match stops sending; manual selection and retry work", async (t) => {
+  const { ctx, save, browser, calls, windows } = boot(t);
   const original = { subject: "123/26", to: ["A <a@example.org>"] };
   await save(1, { chosenManually: false, signature: ctx.getDetectionSignature(original) });
   const before = async (details) => (await browser.compose.onBeforeSend.fire({ id: 1 }, details))[0];
@@ -114,14 +70,14 @@ test("stale automatic match stops sending; manual selection and retry work", asy
   assert.equal((await ctx.getComposeCaseContext(1)).caseData.id, "case-1");
   await save(1, { caseId: "B", selectedCaseFolderID: null });
   assert.ok(!(await before({ subject: "Other" })).cancel);
-  await browser.compose.onAfterSend.fire({ id: 1 }, { messages: [{ id: 7 }] });
+  await browser.compose.onAfterSend.fire({ id: 1 }, { messages: [{ id: 7, subject: "Other" }] });
   assert.equal(calls[0].body.caseId, "B");
   assert.equal(calls[0].body.folderId, null);
   assert.equal(await ctx.getComposeCaseContext(1), null);
 });
 
-test("manual choice reaches the background before the case server responds", async () => {
-  const { ctx, browser, save } = boot();
+test("manual choice reaches the background before the case server responds", async (t) => {
+  const { ctx, browser, save } = boot(t);
   await save(1, { chosenManually: false, signature: "old" });
   const idle = () => {};
   const element = { style: {}, replaceChildren: idle, addEventListener: idle, selectedOptions: [] };
@@ -134,7 +90,7 @@ test("manual choice reaches the background before the case server responds", asy
       sendMessage: async (message) => (await browser.runtime.onMessage.fire(message))[0],
     } },
   });
-  vm.runInContext(read("popup_compose.js"), popup);
+  run(popup, "popup_compose.js");
   const metadata = Promise.withResolvers();
   Object.assign(popup, {
     updateArchivedCaseNotice: idle, getCaseMetaData: () => metadata.promise,
@@ -150,8 +106,8 @@ test("manual choice reaches the background before the case server responds", asy
   assert.equal(await selection, true);
 });
 
-test("unassigned mail sends normally and does not inherit another tab's case", async () => {
-  const { browser, save, calls } = boot();
+test("unassigned mail sends normally and does not inherit another tab's case", async (t) => {
+  const { browser, save, calls } = boot(t);
   await save(1);
   const [result] = await browser.compose.onBeforeSend.fire({ id: 2 }, {});
   assert.ok(!result.cancel);
@@ -159,8 +115,9 @@ test("unassigned mail sends normally and does not inherit another tab's case", a
   assert.equal(calls.length, 0);
 });
 
-test("complete file numbers, conflicting subject and ambiguous candidates", async () => {
-  const { ctx } = boot();
+test("complete file numbers, conflicting subject and ambiguous candidates", async (t) => {
+  const { ctx } = boot(t);
+  run(ctx, "case-suggestions.js");
   for (const value of ["9123/26", "123/260", "123/26-A", "AA-123/26"]) {
     assert.equal(ctx.containsFileNumber(value, "123/26"), false);
   }
@@ -179,8 +136,8 @@ test("complete file numbers, conflicting subject and ambiguous candidates", asyn
   assert.equal(await find("Reply"), null);
 });
 
-test("move the actual address, then remove only from the selected field", () => {
-  const { ctx } = boot();
+test("move the actual address, then remove only from the selected field", (t) => {
+  const { ctx } = boot(t);
   const lists = { to: ["private@example.org"], cc: [], bcc: ["office@example.org"] };
   const party = { emails: [...lists.to, ...lists.bcc] };
   assert.equal(ctx.togglePartyAddress(lists, party, "cc"), true);
@@ -189,8 +146,8 @@ test("move the actual address, then remove only from the selected field", () => 
   assert.deepEqual(lists, { to: [], cc: [], bcc: ["office@example.org"] });
 });
 
-test("template requires review; a case change invalidates confirmation", async () => {
-  const { ctx, browser, save, windows, edits } = boot();
+test("template requires review; a case change invalidates confirmation", async (t) => {
+  const { ctx, browser, save, windows, edits } = boot(t);
   await save(1);
   await browser.storage.local.set({ emailTemplates: [{ id: 9, name: "test" }] });
   ctx.getTemplateWithPlaceholders = async () => ({
@@ -208,4 +165,55 @@ test("template requires review; a case change invalidates confirmation", async (
   await save(1, { caseId: "other" });
   await confirm();
   assert.equal(edits.length, 1);
+});
+
+test("replaying a completed after-send event does not file the same mail twice", async (t) => {
+  const { browser, save, calls, updates } = boot(t);
+  await save(1);
+  await browser.compose.onBeforeSend.fire({ id: 1 }, {});
+  for (let i = 0; i < 2; i++) {
+    await browser.compose.onAfterSend.fire({ id: 1 }, { messages: [{ id: 7, subject: "Draft" }] });
+  }
+  assert.equal(calls.filter((c) => c.endpoint === create).length, 1);
+  assert.deepEqual(updates, [[7, { tags: ["veraktet"] }]]);
+});
+
+test("a failed post-send upload reports the error without tagging the sent mail", async (t) => {
+  const { browser, save, routes, updates, sent } = boot(t);
+  routes[`PUT ${create}`] = () => new Response("denied", { status: 403 });
+  await save(1);
+  await browser.compose.onBeforeSend.fire({ id: 1 }, {});
+  await browser.compose.onAfterSend.fire({ id: 1 }, { messages: [{ id: 7, subject: "Draft" }] });
+  assert.equal(sent.at(-1).type, "error");
+  assert.match(sent.at(-1).content, /403.*denied/);
+  assert.deepEqual(updates, []);
+});
+
+test("storage failure cancels sending even if the warning window cannot open", async (t) => {
+  const { browser, calls } = boot(t);
+  browser.storage.session.get = async () => { throw new Error("storage unavailable"); };
+  browser.windows.create = async () => { throw new Error("no window"); };
+  const [result] = await browser.compose.onBeforeSend.fire({ id: 1 }, {});
+  assert.equal(result.cancel, true);
+  assert.equal(calls.length, 0);
+});
+
+test("late document results cannot overwrite a newer case selection", async (t) => {
+  const { ctx, save } = boot(t);
+  await save(1, { customFilename: "old" });
+  await save(1, { caseId: "new", selectedTags: [], selectedCaseFolderID: null });
+  await ctx.updateComposeCaseContextForCase(1, "case-1", { documents: [{ id: "old-doc" }] });
+  const state = await ctx.getComposeCaseContext(1);
+  assert.equal(state.caseData.id, "new");
+  assert.equal(state.customFilename, null);
+  assert.equal(state.documents.length, 0);
+  assert.deepEqual(state.selectedTags, []);
+});
+
+test("detection uses subject, To and CC regardless of order, display name and case", (t) => {
+  const { ctx } = boot(t);
+  const sign = ctx.getDetectionSignature;
+  const a = sign({ subject: " A ", to: ["Name <A@example.org>", "b@example.org"] });
+  assert.equal(a, sign({ subject: "A", to: "b@example.org", cc: "a@example.org", bcc: "hidden@example.org" }));
+  assert.notEqual(a, sign({ subject: "A", to: "a@example.org" }));
 });

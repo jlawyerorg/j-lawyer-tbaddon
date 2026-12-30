@@ -104,6 +104,32 @@ Wichtig: Zugangsdaten werden lokal und unverschlüsselt in Thunderbird gespeiche
 
 - Tests, Bugmeldungen und Funktionswünsche sind willkommen – bitte Issues im Repository nutzen
 
+### Automatisierte Tests
+
+Für die Entwicklung verwenden wir Node.js 26 und npm. Im Projektverzeichnis:
+
+```sh
+npm ci --ignore-scripts
+npm test
+```
+
+`npm run test:coverage` zeigt die Abdeckung der geladenen Erweiterungsskripte.
+Einzelne Bereiche lassen sich separat prüfen, z. B. `node --test tests/upload.test.cjs`.
+GitHub Actions führt die Tests bei Pushes und Pull Requests aus.
+
+Die Tests unter `tests/` nutzen synthetische Nachrichten und Akten. `helpers.cjs`
+simuliert Thunderbird und die REST-API; unerwartete HTTP-Anfragen lassen den
+Test fehlschlagen. `ui.cjs` lädt die HTML-Seiten und ihre Skripte in jsdom.
+Nach der Installation laufen die Tests offline, ohne Thunderbird-Profil oder
+j-lawyer-Zugang. Bildbearbeitung, Bildzuschnitt und die Integration in eine
+echte Thunderbird-Installation bleiben manuelle Prüfschritte.
+
+Für eine XPI aus dem letzten Commit nur die Erweiterungsdateien einpacken:
+
+```sh
+git archive --format=zip --output=j-Lawyer-Thunderbird.xpi HEAD manifest.json '*.js' '*.html' '*.css' icons _locales LICENSE VENDORS.md
+```
+
 ## Lizenz
 
 AGPL-3.0 – siehe `LICENSE`

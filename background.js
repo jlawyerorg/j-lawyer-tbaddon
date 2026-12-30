@@ -1671,9 +1671,13 @@ async function addTagToMessage(message, tagName, tagColor) {
 
 // TODO: remove or refactor when alternative in API is available
 function removeAttachmentsFromRFC2822(message) {
-  // Extract the boundary from the Content-Type header
-  const boundaryMatch = message.match(/boundary=("[^"]+"|'[^']+'|[^;\s]+)/);
-  const boundary = boundaryMatch ? boundaryMatch[1].slice(1, -1) : null;
+  // Only the outer Content-Type defines the boundary, which may be unquoted.
+  const headers = message.split(/\r?\n\r?\n/, 1)[0].replace(/\r?\n[ \t]+/g, " ");
+  const contentType = headers.match(/^Content-Type:.*$/im)?.[0];
+  const boundaryMatch = contentType?.match(
+    /;\s*boundary\s*=\s*(?:"([^"]+)"|'([^']+)'|([^;\s]+))/i,
+  );
+  const boundary = boundaryMatch?.[1] ?? boundaryMatch?.[2] ?? boundaryMatch?.[3];
 
   if (!boundary) {
     throw new Error("Boundary not found in Content-Type header.");
@@ -2613,16 +2617,15 @@ async function extractAttachmentFromRawMessage(messageId, mimePart, partPath) {
     // Ziel-Part suchen
     let targetPart = null;
 
-    // Strategie 1: Nach partPath suchen (falls verfügbar)
-    if (partPath && partPath !== "1") {
-      console.log(`Suche nach partPath: ${partPath}`);
-      // Hier würde eine komplexere Logik für verschachtelte MIME-Parts stehen
-      // Vereinfacht: nehme den Part basierend auf der Position
-      const pathParts = partPath.split(".");
-      const partIndex = parseInt(pathParts[pathParts.length - 1]) - 1;
-      if (partIndex < parts.length && partIndex >= 0) {
-        targetPart = parts[partIndex + 1]; // +1 wegen Offset durch Boundary-Split
-        console.log(`Part nach partPath gefunden: Index ${partIndex}`);
+    // processMimePart zählt ab 0. Beim Aufteilen stehen Präambel und
+    // Epilog vor bzw. hinter den eigentlichen Teilen.
+    if (partPath?.includes(".")) {
+      const index = Number(partPath.split(".").at(-1)) + 1;
+      if (index > 0 && index < parts.length - 1) {
+        const headers = parts[index].split(/\r?\n\r?\n/, 1)[0];
+        if (!mimePart.name || headers.includes(mimePart.name)) {
+          targetPart = parts[index];
+        }
       }
     }
 
@@ -3025,6 +3028,7 @@ async function sendAllMimePartsToServer(
         `Verarbeite MIME-Part ${mimePartCounter}: ${part.name} (${partName})`,
       );
 
+      let attachmentName = part.name;
       try {
         // Robuste Anhang-Extraktion: Mehrere Methoden versuchen
         let emailContentBase64 = null;
@@ -3122,7 +3126,6 @@ nicht über verfügbare Methoden extrahiert werden konnte.`;
         }
 
         // Dateinamen generieren falls keiner vorhanden
-        let attachmentName = part.name;
         if (!attachmentName) {
           // Versuche Dateinamen aus Content-Disposition zu extrahieren
           if (part.headers && part.headers["content-disposition"]) {

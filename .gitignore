@@ -1,2 +1,4 @@
 .DS_Store
+.claude/
 AGENTS.md
+node_modules/

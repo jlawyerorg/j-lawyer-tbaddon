@@ -1,0 +1,11 @@
+{
+  "name": "j-lawyer-tbaddon",
+  "private": true,
+  "scripts": {
+    "test": "node --test",
+    "test:coverage": "node --test --experimental-test-coverage --test-coverage-exclude=\"tests/**\" --test-coverage-exclude=\"jspdf.umd.js\""
+  },
+  "devDependencies": {
+    "jsdom": "31.3.0"
+  }
+}
